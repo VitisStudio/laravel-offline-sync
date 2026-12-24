@@ -297,6 +297,9 @@ The server follows these rules for commands.
 4. A command id that the server already holds changes nothing. The server returns the stored status.
 5. The client sends every `pending` command again on each push, until the command is `done` or `refused`.
 6. An unknown command name gives `refused` with `validation`.
+7. A command waits behind a missing lower `seq` until the device sends it. The server never skips a `seq`, because a later command may depend on the effect of an earlier one.
+8. A command id that another user holds, and a new id with a `seq` that the device already used, get `refused` and are not stored.
+9. The server writes the status, reason, message, and result onto the command's `sync_commands` row. The row's trigger logs it in the group `_user:<user id>` of the user who sent it, so the user's pulls list it under the table `sync_commands`, with the fields `seq`, `name`, `payload`, `status`, `reason`, `message`, and `result`.
 
 | Status | Keys | Example |
 | --- | --- | --- |
@@ -312,6 +315,7 @@ Every synced record belongs to one or more sync groups. The model computes them 
 
 - An app supplies a group resolver that returns the groups a user may see.
 - The reserved group `public` holds the records of models that are configured as public. Every user holds `public`.
+- The reserved group `_user:<user id>` holds the user's own `sync_commands` rows. Every user holds their own. A group key that starts with `_` is the server's, and a group resolver never returns one.
 - Every `sync_changes` row stores the groups of the record that it changed. A record that moves to another group logs two rows in this order: one with its old groups, so the clients that held it list it, then one with its new groups. A record's newest row therefore always holds its current groups.
 - The server stores each user's groups in `sync_user_groups`, one row for each user and group.
 
