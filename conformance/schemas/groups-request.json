@@ -1,0 +1,19 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/conformance/schemas/groups-request.json",
+	"title": "POST /_sync-test/groups request body",
+	"type": "object",
+	"properties": {
+		"user": {
+			"$ref": "seed-request.json#/$defs/userKey"
+		},
+		"groups": {
+			"$ref": "../../protocol/schemas/common.json#/$defs/groupList"
+		}
+	},
+	"required": [
+		"user",
+		"groups"
+	],
+	"additionalProperties": false
+}

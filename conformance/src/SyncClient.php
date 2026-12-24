@@ -4,7 +4,9 @@ namespace OfflineSync\Conformance;
 
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Promise\PromiseInterface;
 use JsonException;
+use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 
 /**
@@ -35,11 +37,7 @@ final readonly class SyncClient
 
 	public function reset(): void
 	{
-		$response = $this->send('POST', '_sync-test/reset');
-
-		if ($response->status !== 204) {
-			throw new ProtocolViolation("POST /_sync-test/reset answered {$response->status}, expected 204.");
-		}
+		$this->expectNoContent($this->send('POST', '_sync-test/reset'), 'POST /_sync-test/reset');
 	}
 
 	/**
@@ -48,14 +46,38 @@ final readonly class SyncClient
 	 */
 	public function seed(array $seed): object
 	{
-		self::assertMatches('conformance/schemas/seed-request.json', json_decode(json_encode($seed)), 'The seed request');
-		$response = $this->send('POST', '_sync-test/seed', body: $seed, schema: 'conformance/schemas/seed-response.json');
+		return $this->seedAsync($seed)->wait();
+	}
 
-		if ($response->status !== 200) {
-			throw new ProtocolViolation("POST /_sync-test/seed answered {$response->status}, expected 200.");
-		}
+	/**
+	 * Starts a seed that the server holds open before its commit, and returns once the server has written its records.
+	 * Other requests run meanwhile, and the seed commits when the scenario calls `release()`.
+	 *
+	 * @param array{users: list<array{key: string, groups: list<string>}>, records?: list<array{table: string, id: string, fields: array<string, mixed>, deleted?: bool}>} $seed
+	 */
+	public function hold(array $seed): HeldSeed
+	{
+		$hold = 'hold_'.bin2hex(random_bytes(4));
+		$seeded = $this->seedAsync([...$seed, 'hold' => $hold]);
+		$this->expectNoContent($this->sendAsync('POST', '_sync-test/await', body: ['hold' => $hold])->wait(), 'POST /_sync-test/await');
 
-		return $response->data;
+		return new HeldSeed(function () use ($hold, $seeded) {
+			$this->expectNoContent($this->send('POST', '_sync-test/release', body: ['hold' => $hold]), 'POST /_sync-test/release');
+
+			return $seeded->wait();
+		});
+	}
+
+	/**
+	 * Sets the groups that the test build's group resolver returns for a seeded user from now on.
+	 *
+	 * @param list<string> $groups
+	 */
+	public function setGroups(string $user, array $groups): void
+	{
+		$body = ['user' => $user, 'groups' => $groups];
+		self::assertMatches('conformance/schemas/groups-request.json', json_decode(json_encode($body)), 'The groups request');
+		$this->expectNoContent($this->send('POST', '_sync-test/groups', body: $body), 'POST /_sync-test/groups');
 	}
 
 	public function pull(string $token, int $cursor, int $schema = self::SCHEMA_VERSION): Response
@@ -67,11 +89,67 @@ final readonly class SyncClient
 	}
 
 	/**
+	 * @param list<array<string, mixed>> $changes
+	 * @param list<array<string, mixed>> $commands
+	 */
+	public function push(string $token, array $changes, int $cursor = 0, string $device = 'device-1', array $commands = [], int $schema = self::SCHEMA_VERSION): Response
+	{
+		return $this->pushAsync($token, $changes, $cursor, $device, $commands, $schema)->wait();
+	}
+
+	/**
+	 * A push that runs alongside others until the scenario waits on it.
+	 *
+	 * @param list<array<string, mixed>> $changes
+	 * @param list<array<string, mixed>> $commands
+	 * @return PromiseInterface<Response>
+	 */
+	public function pushAsync(string $token, array $changes, int $cursor = 0, string $device = 'device-1', array $commands = [], int $schema = self::SCHEMA_VERSION): PromiseInterface
+	{
+		$body = ['cursor' => $cursor, 'device' => $device, 'changes' => $changes, 'commands' => $commands];
+		self::assertMatches('protocol/schemas/push-request.json', json_decode(json_encode($body)), 'The push request');
+
+		return $this->sendAsync('POST', 'sync/push', ['schema' => (string) $schema], $body, $token, 'protocol/schemas/push-response.json');
+	}
+
+	/** @return PromiseInterface<object> */
+	private function seedAsync(array $seed): PromiseInterface
+	{
+		self::assertMatches('conformance/schemas/seed-request.json', json_decode(json_encode($seed)), 'The seed request');
+
+		return $this->sendAsync('POST', '_sync-test/seed', body: $seed, schema: 'conformance/schemas/seed-response.json')
+			->then(function (Response $response) {
+				if ($response->status !== 200) {
+					throw new ProtocolViolation("POST /_sync-test/seed answered {$response->status}, expected 200.");
+				}
+
+				return $response->data;
+			});
+	}
+
+	private function expectNoContent(Response $response, string $route): void
+	{
+		if ($response->status !== 204) {
+			throw new ProtocolViolation("{$route} answered {$response->status}, expected 204.");
+		}
+	}
+
+	/**
 	 * @param array<string, string> $query
 	 * @param array<string, mixed>|null $body
 	 * @param string|null $schema The schema of a 2xx body. A 4xx or 5xx body must match `error-response.json`.
 	 */
 	private function send(string $method, string $path, array $query = [], ?array $body = null, ?string $token = null, ?string $schema = null): Response
+	{
+		return $this->sendAsync($method, $path, $query, $body, $token, $schema)->wait();
+	}
+
+	/**
+	 * @param array<string, string> $query
+	 * @param array<string, mixed>|null $body
+	 * @return PromiseInterface<Response>
+	 */
+	private function sendAsync(string $method, string $path, array $query = [], ?array $body = null, ?string $token = null, ?string $schema = null): PromiseInterface
 	{
 		$options = ['query' => $query, 'headers' => ['Accept' => 'application/json']];
 		if ($token !== null) {
@@ -81,10 +159,15 @@ final readonly class SyncClient
 			$options['json'] = $body;
 		}
 
-		$raw = $this->http->request($method, $path, $options);
+		return $this->http->requestAsync($method, $path, $options)
+			->then(fn ($raw) => $this->check($raw, "{$method} /{$path}", $schema));
+	}
+
+	private function check(ResponseInterface $raw, string $route, ?string $schema): Response
+	{
 		$status = $raw->getStatusCode();
 		$text = (string) $raw->getBody();
-		$label = "The {$method} /{$path} response ({$status})";
+		$label = "The {$route} response ({$status})";
 
 		if ($status === 204) {
 			if ($text !== '') {
