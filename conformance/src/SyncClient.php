@@ -4,6 +4,7 @@ namespace OfflineSync\Conformance;
 
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\NetworkTimeoutException;
 use GuzzleHttp\Promise\PromiseInterface;
 use JsonException;
 use Psr\Http\Message\ResponseInterface;
@@ -17,6 +18,12 @@ final readonly class SyncClient
 {
 	/** The schema version of the fixture app that every test build serves. */
 	public const int SCHEMA_VERSION = 1;
+
+	/** How long the server may take to answer an await or a held seed, in seconds, as conformance/README.md says. */
+	private const int HOLD_SECONDS = 10;
+
+	/** How long one await may go unanswered before the suite sends it again, in seconds. */
+	private const int AWAIT_ATTEMPT_SECONDS = 1;
 
 	public function __construct(private ClientInterface $http) {}
 
@@ -59,13 +66,36 @@ final readonly class SyncClient
 	{
 		$hold = 'hold_'.bin2hex(random_bytes(4));
 		$seeded = $this->seedAsync([...$seed, 'hold' => $hold]);
-		$this->expectNoContent($this->sendAsync('POST', '_sync-test/await', body: ['hold' => $hold])->wait(), 'POST /_sync-test/await');
+		$this->await($hold);
 
 		return new HeldSeed(function () use ($hold, $seeded) {
 			$this->expectNoContent($this->send('POST', '_sync-test/release', body: ['hold' => $hold]), 'POST /_sync-test/release');
 
 			return $seeded->wait();
 		});
+	}
+
+	/**
+	 * A server with worker processes, such as PHP's built-in server, can accept the await in the worker that is about to run
+	 * the held seed, and serve it only after the seed gives up. Once the seed runs, that worker takes no new request, so an
+	 * await sent again reaches another worker.
+	 */
+	private function await(string $hold): void
+	{
+		$deadline = microtime(true) + self::HOLD_SECONDS;
+
+		while (true) {
+			try {
+				$response = $this->sendAsync('POST', '_sync-test/await', body: ['hold' => $hold], timeout: self::AWAIT_ATTEMPT_SECONDS)->wait();
+				break;
+			} catch (NetworkTimeoutException $timeout) {
+				if (microtime(true) >= $deadline) {
+					throw $timeout;
+				}
+			}
+		}
+
+		$this->expectNoContent($response, 'POST /_sync-test/await');
 	}
 
 	/**
@@ -147,11 +177,15 @@ final readonly class SyncClient
 	/**
 	 * @param array<string, string> $query
 	 * @param array<string, mixed>|null $body
+	 * @param int|null $timeout Seconds, in place of the client's own timeout.
 	 * @return PromiseInterface<Response>
 	 */
-	private function sendAsync(string $method, string $path, array $query = [], ?array $body = null, ?string $token = null, ?string $schema = null): PromiseInterface
+	private function sendAsync(string $method, string $path, array $query = [], ?array $body = null, ?string $token = null, ?string $schema = null, ?int $timeout = null): PromiseInterface
 	{
 		$options = ['query' => $query, 'headers' => ['Accept' => 'application/json']];
+		if ($timeout !== null) {
+			$options['timeout'] = $timeout;
+		}
 		if ($token !== null) {
 			$options['headers']['Authorization'] = "Bearer {$token}";
 		}

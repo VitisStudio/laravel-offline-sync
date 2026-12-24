@@ -94,11 +94,11 @@ jobs:
         run: |
           nproc
           fails=0
-          for i in $(seq 10); do
+          for i in $(seq 30); do
             echo "=== try $i" >> /tmp/hold-trace.log
             vendor/bin/pest --testsuite=scenarios --colors=never --filter='never skips' > /tmp/try.log 2>&1 || { fails=$((fails+1)); tail -15 /tmp/try.log; }
           done
-          echo "held scenario failed $fails of 10"
+          echo "held scenario failed $fails of 30"
           cat /tmp/hold-trace.log
 
       - name: Run the suite

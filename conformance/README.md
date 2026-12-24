@@ -109,7 +109,7 @@ The response is 200 with a body that matches [`schemas/seed-response.json`](sche
 
 A scenario that needs a write to commit after a later write sends a seed with a `hold` key. The server runs that seed as a plain app transaction, which takes the sync lock only at commit, through the trigger. It writes the records, then waits before its commit until the hold is released. Only then does it answer the seed request. A hold that is not released within 10 seconds rolls back, and the seed gets 422.
 
-`POST /_sync-test/await` takes a body that matches [`schemas/hold-request.json`](schemas/hold-request.json), such as `{ "hold": "hold_1a2b" }`. It answers 204 once the held seed has written its records, or 422 when that does not happen within 10 seconds.
+`POST /_sync-test/await` takes a body that matches [`schemas/hold-request.json`](schemas/hold-request.json), such as `{ "hold": "hold_1a2b" }`. It answers 204 once the held seed has written its records, or 422 when that does not happen within 10 seconds. The suite sends the await again when one goes unanswered for a second, so a server can get several awaits for one hold.
 
 `POST /_sync-test/release` takes the same body. It releases the hold and answers 204 at once. The held seed then commits and answers.
 
