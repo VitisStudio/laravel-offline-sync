@@ -1,0 +1,40 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/conformance/schemas/seed-response.json",
+	"title": "POST /_sync-test/seed response body",
+	"type": "object",
+	"properties": {
+		"users": {
+			"type": "object",
+			"propertyNames": {
+				"$ref": "seed-request.json#/$defs/userKey"
+			},
+			"additionalProperties": {
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"minLength": 1
+					},
+					"token": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"required": [
+					"id",
+					"token"
+				],
+				"additionalProperties": false
+			}
+		},
+		"version": {
+			"$ref": "../../protocol/schemas/common.json#/$defs/version"
+		}
+	},
+	"required": [
+		"users",
+		"version"
+	],
+	"additionalProperties": false
+}

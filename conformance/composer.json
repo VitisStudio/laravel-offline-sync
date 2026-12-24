@@ -1,0 +1,24 @@
+{
+	"name": "vitisstudio/offline-sync-conformance",
+	"description": "Conformance suite that tests an offline sync server over HTTP.",
+	"type": "project",
+	"license": "MIT",
+	"require": {
+		"php": "^8.4",
+		"guzzlehttp/guzzle": "^8.8",
+		"opis/json-schema": "^2.6",
+		"pestphp/pest": "^5.5"
+	},
+	"autoload": {
+		"psr-4": {
+			"OfflineSync\\Conformance\\": "src/"
+		}
+	},
+	"config": {
+		"sort-packages": true,
+		"allow-plugins": {
+			"pestphp/pest-plugin": true
+		}
+	},
+	"minimum-stability": "stable"
+}
