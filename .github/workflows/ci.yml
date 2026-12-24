@@ -50,7 +50,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -1 -f protocol/sql/sync_tables.sql
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 5 || { echo "expected 5 sync tables, found $count"; exit 1; }
+          test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }
 
   changes:
     runs-on: ubuntu-latest
@@ -117,4 +117,4 @@ jobs:
           php vendor/bin/testbench sync:install
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 5 || { echo "expected 5 sync tables, found $count"; exit 1; }
+          test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }

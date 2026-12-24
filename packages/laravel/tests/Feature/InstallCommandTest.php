@@ -7,7 +7,7 @@ use VitisStudio\OfflineSync\Protocol;
 
 afterEach(fn () => File::delete(config_path('offline-sync.php')));
 
-it('publishes the config and creates the five sync tables', function () {
+it('publishes the config and creates the six sync tables', function () {
     $this->artisan('db:wipe')->assertSuccessful();
 
     $this->artisan('sync:install')->assertSuccessful();

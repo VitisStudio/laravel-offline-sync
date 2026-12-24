@@ -18,7 +18,8 @@ final class PostgresPullStore
      * under the sync lock, so while a version is uncommitted no higher version is visible, and
      * the cursor, the highest version this snapshot sees, never passes a change it did not list.
      * The cursor must come from committed rows, never from sync_version_seq, which hands out
-     * versions before their transactions commit.
+     * versions before their transactions commit. A cursor below the newest prune's watermark may
+     * have missed a deleted change, so it resets, and no other cursor does.
      *
      * @param  list<string>  $tables  Only changes to these tables are listed.
      */
@@ -26,7 +27,9 @@ final class PostgresPullStore
     {
         $rows = DB::select(<<<'SQL'
             WITH bounds AS (
-                SELECT min(version) AS oldest, max(version) AS newest FROM sync_changes
+                SELECT
+                    (SELECT max(version) FROM sync_changes) AS newest,
+                    (SELECT coalesce(max(pruned_through), 0) FROM sync_prunes) AS pruned
             ), user_groups AS (
                 SELECT
                     coalesce(max(greatest(joined_version, left_version)), 0) AS newest,
@@ -35,32 +38,32 @@ final class PostgresPullStore
                     coalesce(array_agg(group_key ORDER BY group_key COLLATE "C") FILTER (WHERE left_version > ?::bigint), '{}') AS left_groups
                 FROM sync_user_groups
                 WHERE user_id = ?
+            ), head AS (
+                SELECT greatest(coalesce(b.newest, 0), g.newest, b.pruned) AS cursor, b.pruned, g.*
+                FROM bounds b CROSS JOIN user_groups g
             ), listed AS (
                 SELECT c.table_name, c.record_id, max(c.version) AS version
                 FROM sync_changes c, user_groups g
                 WHERE c.version > ?::bigint AND c.groups && g.current_groups AND c.table_name = ANY(?::text[])
                 GROUP BY c.table_name, c.record_id
-            ), newest AS (
-                -- A listed record's newest row is above the cursor, so its groups, the only
-                -- groups the pull trusts, come from the same range and the same snapshot.
-                SELECT DISTINCT ON (c.table_name, c.record_id) c.table_name, c.record_id, c.groups
-                FROM sync_changes c
-                JOIN listed l ON l.table_name = c.table_name AND l.record_id = c.record_id
-                WHERE c.version > ?::bigint
-                ORDER BY c.table_name, c.record_id, c.version DESC
             )
             SELECT
-                greatest(coalesce(b.newest, 0), g.newest) AS cursor,
-                ?::bigint > greatest(coalesce(b.newest, 0), g.newest) OR ?::bigint < coalesce(b.oldest, 1) - 1 AS reset,
-                array_to_json(g.joined) AS joined,
-                array_to_json(g.left_groups) AS left_groups,
-                l.table_name, l.record_id, array_to_json(n.groups) AS record_groups
-            FROM bounds b
-            CROSS JOIN user_groups g
+                h.cursor,
+                ?::bigint > h.cursor OR ?::bigint < h.pruned AS reset,
+                array_to_json(h.joined) AS joined,
+                array_to_json(h.left_groups) AS left_groups,
+                l.table_name, l.record_id,
+                -- A listed record's newest row is above the cursor, so its groups, the only groups
+                -- the pull trusts, come from the same snapshot. One index probe per record.
+                (
+                    SELECT array_to_json(c.groups) FROM sync_changes c
+                    WHERE c.table_name = l.table_name AND c.record_id = l.record_id
+                    ORDER BY c.version DESC LIMIT 1
+                ) AS record_groups
+            FROM head h
             LEFT JOIN listed l ON true
-            LEFT JOIN newest n ON n.table_name = l.table_name AND n.record_id = l.record_id
             ORDER BY l.version
-            SQL, [$cursor, $cursor, $userId, $cursor, self::textArray($tables), $cursor, $cursor, $cursor]);
+            SQL, [$cursor, $cursor, $userId, $cursor, self::textArray($tables), $cursor, $cursor]);
 
         $listed = [];
 

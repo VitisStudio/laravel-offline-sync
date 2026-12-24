@@ -32,11 +32,15 @@ function explainPull(User $user, int $cursor): array
     ));
 }
 
-it('pulls from a cursor 100 changes back in under 50 ms at p95, with 1,000,000 changes in 500 groups', function () {
+/**
+ * 100,000 piles in 500 projects; change i rewrites pile i % 100,000, in that pile's project. The
+ * seed writes the log itself, so the piles trigger is off while it inserts the piles. Returns an
+ * office user in 50 of the 500 projects, whose groups the first pull records.
+ */
+function seedPullProbe(): User
+{
     $seeded = hrtime(true);
 
-    // 100,000 piles in 500 projects; change i rewrites pile i % 100,000, in that pile's project.
-    // The seed writes the log itself, so the piles trigger is off while it inserts the piles.
     DB::statement('ALTER TABLE piles DISABLE TRIGGER piles_sync');
     DB::statement("INSERT INTO piles (id, company_id, project_id, status, created_at, updated_at)
         SELECT lpad(i::text, 26, '0'), 1, i % 500, 'driven', now(), now() FROM generate_series(0, 99999) AS i");
@@ -47,36 +51,69 @@ it('pulls from a cursor 100 changes back in under 50 ms at p95, with 1,000,000 c
         SELECT 'piles', record_id, 'status', max(version) FROM sync_changes GROUP BY record_id");
     DB::statement('ANALYZE sync_changes, sync_field_versions, piles');
 
-    // An office user in 50 of the 500 projects, whose groups the first pull records.
     $user = User::create(['key' => 'office', 'groups' => array_map(fn ($p) => "project:{$p}", range(0, 49)), 'api_token' => 'office']);
-    $this->actingAs($user)->getJson('/sync/pull?cursor=999999999&schema=1')->assertOk();
-    $cursor = 1000000 - 100;
+    test()->actingAs($user)->getJson('/sync/pull?cursor=999999999&schema=1')->assertOk();
 
     fwrite(STDOUT, sprintf("\n  seeded in %.1f s\n", (hrtime(true) - $seeded) / 1e9));
 
+    return $user;
+}
+
+/**
+ * Pulls from $cursor $runs times after 10% as many warm-up runs.
+ *
+ * @return array{p50: float, p95: float, listed: int}
+ */
+function probePull(User $user, int $cursor, int $runs): array
+{
     $timings = [];
     $listed = 0;
+    $warmup = intdiv($runs, 10);
 
-    foreach (range(1, 220) as $run) {
+    foreach (range(1, $runs + $warmup) as $run) {
         $started = hrtime(true);
-        $pull = $this->actingAs($user)->getJson("/sync/pull?cursor={$cursor}&schema=1")->assertOk();
+        $pull = test()->actingAs($user)->getJson("/sync/pull?cursor={$cursor}&schema=1")->assertOk();
         $elapsed = (hrtime(true) - $started) / 1e6;
 
-        if ($run > 20) {
+        if ($run > $warmup) {
             $timings[] = $elapsed;
         }
         $listed = count($pull->json('changes.piles.upserted') ?? []);
     }
 
     sort($timings);
-    $p50 = $timings[(int) floor(count($timings) * 0.50)];
-    $p95 = $timings[(int) ceil(count($timings) * 0.95) - 1];
 
-    fwrite(STDOUT, sprintf("  pull listing %d rows from 100 changes back, 200 runs: p50 %.2f ms, p95 %.2f ms\n", $listed, $p50, $p95));
+    return [
+        'p50' => $timings[(int) floor(count($timings) * 0.50)],
+        'p95' => $timings[(int) ceil(count($timings) * 0.95) - 1],
+        'listed' => $listed,
+    ];
+}
+
+it('pulls from a cursor 100 changes back in under 50 ms at p95, with 1,000,000 changes in 500 groups', function () {
+    $user = seedPullProbe();
+    $cursor = 1000000 - 100;
+
+    $probe = probePull($user, $cursor, 200);
+    fwrite(STDOUT, sprintf("  pull listing %d rows from 100 changes back, 200 runs: p50 %.2f ms, p95 %.2f ms\n", $probe['listed'], $probe['p50'], $probe['p95']));
 
     foreach (['100 changes back' => $cursor, 'cursor 0' => 0] as $label => $from) {
         fwrite(STDOUT, "  plan of the pull statement, {$label}:\n    ".implode("\n    ", explainPull($user, $from))."\n");
     }
 
-    expect($listed)->toBeGreaterThan(0)->and($p95)->toBeLessThan(50.0);
+    expect($probe['listed'])->toBeGreaterThan(0)->and($probe['p95'])->toBeLessThan(50.0);
+});
+
+it('pulls from a cursor 100,000 changes back with no scan of the whole log', function () {
+    $user = seedPullProbe();
+    $cursor = 1000000 - 100000;
+
+    $probe = probePull($user, $cursor, 20);
+    $plan = explainPull($user, $cursor);
+    fwrite(STDOUT, sprintf("  pull listing %d rows from 100,000 changes back, 20 runs: p50 %.2f ms, p95 %.2f ms\n", $probe['listed'], $probe['p50'], $probe['p95']));
+    fwrite(STDOUT, "  plan of the pull statement, 100,000 changes back:\n    ".implode("\n    ", $plan)."\n");
+
+    expect($probe['listed'])->toBe(10000)
+        ->and(array_filter($plan, fn (string $line) => str_contains($line, 'Seq Scan on sync_changes')))->toBe([])
+        ->and($probe['p95'])->toBeLessThan(1000.0);
 });

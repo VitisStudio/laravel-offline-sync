@@ -27,7 +27,7 @@ final readonly class PostgresDriver implements SyncDriver
             DROP FUNCTION IF EXISTS sync_log_update(text, text, boolean, boolean, text[], text[], text[]);
             DROP FUNCTION IF EXISTS sync_log_change(text, text, text, text[], text[]);
             DROP FUNCTION IF EXISTS sync_refuse_truncate();
-            DROP TABLE IF EXISTS sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
+            DROP TABLE IF EXISTS sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
             DROP FUNCTION IF EXISTS sync_commands_sync_log();
             SQL;
     }
