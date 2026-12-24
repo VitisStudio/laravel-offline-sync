@@ -1,30 +1,47 @@
-//! An app that registers the offline sync provider and one synced model, to run the crate's
-//! commands and, from R3 on, serve its routes. `cargo run --example test_app -- migrate --force`
-//! creates the sync tables and the piles table, with its trigger, in the database that
-//! `DATABASE_URL` names. `make:sync-fields Pile` wrote the trigger's migration, with
-//! `APP_BASE_PATH=examples/app`.
+//! An app that registers the offline sync provider and the conformance suite's fixture models,
+//! to run the crate's commands and serve its routes. `cargo run --example test_app -- migrate
+//! --force` creates the sync tables and the fixture tables, with their triggers, in the database
+//! that `DATABASE_URL` names. `make:sync-fields Pile` and `make:sync-fields PilePhoto` wrote the
+//! triggers' migrations, with `APP_BASE_PATH=examples/app`.
+//!
+//! `cargo run --example test_app` serves the sync routes behind a bearer token guard. With
+//! `OFFLINE_SYNC_TEST_BUILD=true` outside production it also serves the seeding routes of
+//! conformance/README.md, which is the test build the conformance suite runs against.
+
+#[path = "app/test_build.rs"]
+mod test_build;
 
 use std::process::ExitCode;
 use std::time::Instant;
 
+use laravel::auth::{Authenticatable, Authenticate, RequestGuard};
 use laravel::console::{Console, command};
+use laravel::container::singleton;
 use laravel::db;
+use laravel::hash::PasswordHash;
+use laravel::http::Request;
 use laravel::model::{Column, create, model};
-use laravel::str::Ulid;
 use laravel::task;
 use laravel::time::Timestamp;
 use laravel_offline_sync::{
-    FieldPolicy, OfflineSyncServiceProvider, RegistersSyncModels as _, SyncField, SyncGroup, Synced,
+    FieldPolicy, LoadStrategy, OfflineSyncServiceProvider, RegistersSyncModels as _, SyncField,
+    SyncGroup, SyncGroupResolver, Synced,
 };
 
 laravel::db::migrations!(fn migrations = "examples/app/database/migrations");
 
+/// The `piles` fixture table of conformance/README.md. The key is a `String`, not a `Ulid`, so an
+/// id reaches the log and the wire as the client wrote it: `Ulid` keeps its ids in lowercase.
 #[model]
 pub struct Pile {
-    pub id: Ulid,
+    pub id: String,
     pub company_id: i64,
     pub project_id: i64,
     pub status: Option<String>,
+    pub notes: Option<String>,
+    pub hours: Option<i64>,
+    #[default]
+    pub approved: bool,
     pub deleted_at: Option<Timestamp>,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
@@ -32,14 +49,103 @@ pub struct Pile {
 
 impl Synced for Pile {
     const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(Pile::company_id, FieldPolicy::LastWriterWins),
         SyncField::new(Pile::project_id, FieldPolicy::LastWriterWins),
         SyncField::new(Pile::status, FieldPolicy::LastWriterWins),
+        SyncField::new(Pile::notes, FieldPolicy::LastWriterWins),
+        SyncField::new(Pile::hours, FieldPolicy::Reject),
+        SyncField::new(Pile::approved, FieldPolicy::ServerOwned),
     ];
     const GROUPS: &[SyncGroup<Self>] = &[
         SyncGroup::column("company", Pile::company_id),
         SyncGroup::column("project", Pile::project_id),
     ];
     const DELETED_AT: Column<Self, Option<Timestamp>> = Pile::deleted_at;
+}
+
+/// The `pile_photos` fixture table, which reaches its groups through its pile.
+#[model]
+pub struct PilePhoto {
+    pub id: String,
+    pub pile_id: String,
+    pub caption: Option<String>,
+    pub deleted_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl Synced for PilePhoto {
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(PilePhoto::pile_id, FieldPolicy::LastWriterWins),
+        SyncField::new(PilePhoto::caption, FieldPolicy::LastWriterWins),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::sql(
+            "company",
+            "(SELECT company_id FROM piles WHERE id = NEW.pile_id)",
+        ),
+        SyncGroup::sql(
+            "project",
+            "(SELECT project_id FROM piles WHERE id = NEW.pile_id)",
+        ),
+    ];
+    const DELETED_AT: Column<Self, Option<Timestamp>> = PilePhoto::deleted_at;
+    const LOAD: LoadStrategy = LoadStrategy::Partial;
+}
+
+/// A user of the test build, who carries the groups the resolver returns, as JSON.
+#[model(table = "test_users")]
+pub struct TestUser {
+    pub id: i64,
+    pub key: String,
+    pub groups: String,
+    pub api_token: String,
+}
+
+impl Authenticatable for TestUser {
+    type Id = i64;
+
+    fn auth_id(&self) -> i64 {
+        self.id
+    }
+
+    fn auth_password(&self) -> Option<&PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// Authenticates a request by the bearer token that the seed handed out.
+#[singleton]
+pub struct SyncTestTokens;
+
+impl RequestGuard for SyncTestTokens {
+    type User = TestUser;
+
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<TestUser>> {
+        let Some(token) = request.bearer_token() else {
+            return Ok(None);
+        };
+
+        TestUser::first_where(TestUser::api_token.eq(token)).await
+    }
+}
+
+/// The groups the seed, or a later `_sync-test/groups`, gave the user.
+#[singleton]
+pub struct GroupsFromUser;
+
+impl SyncGroupResolver for GroupsFromUser {
+    type User = TestUser;
+
+    async fn groups_for(&self, user: &TestUser) -> laravel::Result<Vec<String>> {
+        let fresh = TestUser::find_or_fail(user.id).await?;
+
+        Ok(serde_json::from_str(&fresh.groups)?)
+    }
 }
 
 /// Save piles from many tasks at once, each save its own transaction, then check that
@@ -65,7 +171,9 @@ async fn write_piles(
             task::spawn(async move {
                 let mut failed = 0;
                 for project_id in 0..saves {
+                    let id = laravel::str::ulid().to_string().to_uppercase();
                     if let Err(error) = create!(Pile {
+                        id,
                         company_id,
                         project_id: project_id % 5
                     })
@@ -128,8 +236,17 @@ fn main() -> ExitCode {
             providers.add(OfflineSyncServiceProvider);
         })
         .with_services(|app| {
-            app.sync_models().add::<Pile>();
+            app.sync_models().add::<Pile>().add::<PilePhoto>();
             app.discover(env!("CARGO_CRATE_NAME"));
+            test_build::register(app);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route
+                    .middleware(Authenticate::via::<SyncTestTokens>())
+                    .group(laravel_offline_sync::routes::<GroupsFromUser>);
+                test_build::routes(route);
+            });
         })
         .run()
 }
