@@ -38,13 +38,33 @@ final readonly class PostgresDriver implements SyncDriver
             DROP FUNCTION IF EXISTS sync_log_update(text, text, boolean, boolean, text[], text[], text[]);
             DROP FUNCTION IF EXISTS sync_log_change(text, text, text, text[], text[]);
             DROP FUNCTION IF EXISTS sync_refuse_truncate();
-            DROP TABLE IF EXISTS sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
+            DROP TABLE IF EXISTS sync_record_groups, sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
             DROP FUNCTION IF EXISTS sync_commands_sync_log();
             DROP FUNCTION IF EXISTS sync_user_groups_notify();
             SQL;
     }
 
+    /**
+     * The log trigger, then the current groups of the rows already in the table, so a bootstrap
+     * finds rows written before the trigger or under another groups declaration. CREATE TRIGGER
+     * holds off writes to the table until these statements commit, so none is missed.
+     */
     public function triggerSql(SyncedTable $table): string
+    {
+        [$groups] = $this->names($table);
+        $name = self::literal($table->table);
+        $key = self::identifier($table->key);
+        $qualified = self::identifier($table->table);
+
+        return $this->logTriggerSql($table)."\n".<<<SQL
+            DELETE FROM sync_record_groups WHERE table_name = {$name};
+            INSERT INTO sync_record_groups (table_name, record_id, groups)
+            SELECT {$name}, t.{$key}::text, array_remove({$groups}(t), NULL) FROM {$qualified} t;
+            SQL;
+    }
+
+    /** The trigger alone, which the Rust package generates byte for byte (its tests/golden). */
+    public function logTriggerSql(SyncedTable $table): string
     {
         [$groups, $log, $trigger, $truncate] = $this->names($table);
         $qualified = self::identifier($table->table);

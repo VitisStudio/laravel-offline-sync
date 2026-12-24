@@ -78,6 +78,18 @@ CREATE INDEX sync_user_groups_current_idx ON sync_user_groups (group_key) WHERE 
 CREATE INDEX sync_user_groups_joined_idx ON sync_user_groups (joined_version);
 CREATE INDEX sync_user_groups_left_idx ON sync_user_groups (left_version);
 
+-- The current groups of each logged record, which the prune never deletes. A bootstrap or a load
+-- finds a group's records through its GIN index, so its cost follows the rows it sends, not the
+-- size of the table. sync_log_change keeps it current in the writing transaction.
+CREATE TABLE sync_record_groups (
+	table_name text NOT NULL,
+	record_id text NOT NULL,
+	groups text[] NOT NULL,
+	PRIMARY KEY (table_name, record_id)
+);
+
+CREATE INDEX sync_record_groups_groups_idx ON sync_record_groups USING gin (groups);
+
 -- One row for each prune that deleted changes, with the highest version it deleted. The log holds
 -- every change above the highest pruned_through, so only a cursor below it resets.
 CREATE TABLE sync_prunes (
@@ -85,7 +97,8 @@ CREATE TABLE sync_prunes (
 	pruned_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Appends one change to the version log and gives each field in p_fields the change's version.
+-- Appends one change to the version log, gives each field in p_fields the change's version, and
+-- keeps the change's groups as the record's current ones in sync_record_groups.
 -- A synced table's trigger calls it at commit. The lock comes before nextval, so versions are
 -- handed out in commit order. A null group is dropped, and a repeated one is kept once.
 -- The notify reaches listeners only once the transaction commits, never on a rollback. Its payload
@@ -113,6 +126,10 @@ BEGIN
 	INSERT INTO sync_field_versions (table_name, record_id, field, version)
 	SELECT p_table, p_record_id, f, v_version FROM unnest(p_fields) AS f
 	ON CONFLICT (table_name, record_id, field) DO UPDATE SET version = excluded.version;
+
+	INSERT INTO sync_record_groups (table_name, record_id, groups)
+	VALUES (p_table, p_record_id, v_groups)
+	ON CONFLICT (table_name, record_id) DO UPDATE SET groups = excluded.groups;
 
 	PERFORM pg_notify('offline_sync', pg_current_xact_id()::text);
 END
