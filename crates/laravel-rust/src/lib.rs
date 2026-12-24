@@ -27,6 +27,8 @@ mod pull;
 mod push;
 mod routes;
 pub mod soft_delete;
+#[cfg(feature = "test-build")]
+pub mod testing;
 
 pub use bootstrap::{BootstrapQuery, bootstrap};
 pub use commands::{Command, CommandRefused, RegistersSyncCommands, SyncCommand, SyncCommands};

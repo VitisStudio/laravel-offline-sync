@@ -1,6 +1,7 @@
 //! The seeding contract of conformance/README.md, as the PHP package's
-//! tests/Workbench/TestBuildController.php serves it. Only a test build serves these routes:
-//! `OFFLINE_SYNC_TEST_BUILD=true`, outside production.
+//! tests/Workbench/TestBuildController.php serves it. Only a test build serves these routes: one
+//! compiled with the `test-build` feature, run with `OFFLINE_SYNC_TEST_BUILD=true` outside
+//! production.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -21,23 +22,12 @@ use crate::{Pile, PilePhoto, TestUser};
 /// How long a held seed waits for its release, and an await for its hold, before each gives up.
 const HOLD: Duration = Duration::from_secs(10);
 
-/// Whether this run is a test build. A production `APP_ENV` turns it off whatever the flag says.
-pub fn enabled() -> bool {
-    let flag = std::env::var("OFFLINE_SYNC_TEST_BUILD").unwrap_or_default();
-
-    std::env::var("APP_ENV").as_deref() != Ok("production")
-        && matches!(
-            flag.to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "yes"
-        )
-}
-
 pub fn register(app: &mut Registrar) {
     app.singleton(async |_| Ok(Holds::default()));
 }
 
 pub fn routes(route: &mut Router) {
-    if !enabled() {
+    if !laravel_offline_sync::testing::enabled() {
         return;
     }
 

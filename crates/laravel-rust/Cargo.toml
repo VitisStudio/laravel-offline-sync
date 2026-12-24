@@ -24,5 +24,12 @@ tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"
 webpki-roots = "1"
 
+[features]
+# The seeding routes of conformance/README.md. A build without it has no /_sync-test routes,
+# whatever OFFLINE_SYNC_TEST_BUILD says.
+test-build = []
+
 [dev-dependencies]
+# The test app runs reverb:start for the live nudge check.
+laravel-rust = { version = "=0.5.0", default-features = false, features = ["database-postgres", "reverb"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
