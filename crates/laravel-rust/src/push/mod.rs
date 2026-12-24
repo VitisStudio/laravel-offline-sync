@@ -1,9 +1,9 @@
-//! `POST /sync/push`: each pushed change merged field by field, each with its outcome, as the PHP
-//! package's `Push\Pusher` does.
+//! `POST /sync/push`: each pushed change merged field by field, and each command run once, each
+//! with its outcome, as the PHP package's `Push\Pusher` does.
 //!
 //! The push runs in one transaction: look up the stored outcomes, lock the pushed rows, then for
-//! each change the pipes, the field merge and the write, then the log, the versions and the new
-//! outcomes. A pipe cannot skip a step. Only an infrastructure error escapes, and it fails the
+//! each change the pipes, the field merge and the write, then the commands, then the log, the
+//! versions and the new outcomes. A pipe cannot skip a step. Only an infrastructure error escapes, and it fails the
 //! whole push, so a push commits all of its outcomes or none.
 
 pub(crate) mod model;
@@ -23,8 +23,9 @@ use serde_json::{Map, Value, json};
 use self::model::{Locked, Outcomes};
 use self::request::{InvalidPush, PushRequest, PushedChange};
 use self::store::{NewOutcome, key_id};
+use crate::commands::SyncCommands;
 use crate::config::SyncConfig;
-use crate::enums::{ChangeOperation, CommandStatus, Outcome, RejectionReason};
+use crate::enums::{ChangeOperation, Outcome, RejectionReason};
 use crate::groups::{self, SyncGroupResolver};
 use crate::log::SyncModels;
 
@@ -53,6 +54,7 @@ pub async fn push<R: SyncGroupResolver>(
     Authenticated(user): Authenticated<R::User>,
     resolver: Inject<R>,
     models: Inject<SyncModels>,
+    commands: Inject<SyncCommands>,
     config: Section<SyncConfig>,
     Query(query): Query<PushQuery>,
     request: Request,
@@ -89,7 +91,7 @@ pub async fn push<R: SyncGroupResolver>(
         groups: &groups,
     };
 
-    Ok(Json(run(&ctx, &models, &user_id, push).await?).into_response())
+    Ok(Json(run(&ctx, &models, &commands, &user_id, push).await?).into_response())
 }
 
 /// `^(0|[1-9][0-9]{0,15})$`
@@ -105,13 +107,14 @@ fn schema_version(value: &str) -> Option<i64> {
 async fn run(
     ctx: &Ctx<'_>,
     models: &SyncModels,
+    commands: &SyncCommands,
     user_id: &str,
     push: PushRequest,
 ) -> laravel::Result<Value> {
     let PushRequest {
         device,
         changes,
-        commands,
+        commands: pushed,
     } = push;
 
     db::transaction(async |_| {
@@ -128,12 +131,8 @@ async fn run(
             drafts.push(draft);
         }
 
-        // The commands lane comes with the commands. Until then each command is pending, which
-        // tells the client to send it again.
-        let commands: Vec<Value> = commands
-            .iter()
-            .map(|command| json!({ "id": command.id, "status": CommandStatus::Pending }))
-            .collect();
+        let commands =
+            crate::commands::run::run(commands, ctx.user, user_id, &device, &pushed).await?;
 
         // Every write to a synced table is done. From here the transaction holds the sync lock.
         store::log_now().await?;

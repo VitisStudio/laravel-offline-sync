@@ -7,6 +7,7 @@
 //! `make:sync-fields Pile` then writes the migration that installs the table's trigger, which
 //! logs every write to the table in `sync_changes`.
 
+pub mod commands;
 mod config;
 pub mod enums;
 pub mod groups;
@@ -19,6 +20,7 @@ mod push;
 mod routes;
 pub mod soft_delete;
 
+pub use commands::{Command, CommandRefused, RegistersSyncCommands, SyncCommand, SyncCommands};
 pub use config::SyncConfig;
 pub use enums::{
     ChangeOperation, CommandStatus, FieldPolicy, LoadStrategy, Outcome, RejectionReason,
