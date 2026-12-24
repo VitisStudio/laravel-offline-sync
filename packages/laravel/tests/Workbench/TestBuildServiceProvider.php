@@ -21,6 +21,7 @@ class TestBuildServiceProvider extends ServiceProvider
         config([
             'offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]]],
             'offline-sync.resolver' => GroupsFromUser::class,
+            'offline-sync.commands' => ['pile.append_note' => AppendNote::class],
             'offline-sync.route.middleware' => ['auth:sync-test'],
             'auth.guards.sync-test' => ['driver' => 'token', 'provider' => 'sync-test-users', 'hash' => false],
             'auth.providers.sync-test-users' => ['driver' => 'eloquent', 'model' => User::class],
