@@ -142,6 +142,14 @@ The test build has one synced model, `piles`. Each row has a string `id` primary
 - The load strategy is `instant`.
 - The model has one push pipe, which passes every write that the user's groups allow. Without a push pipe, the server would refuse every write to the model.
 
+### Fixture command
+
+The test build has one command, `pile.append_note`, with the payload `{ "pile_id": "<pile id>", "text": "<text>" }`. It appends `text` to the pile's `notes`, so the notes show which commands ran and in what order, and its result is `{ "notes": "<the notes after the append>", "seq": <the command's seq> }`.
+
+- The text `forbidden` fails the authorize step, so the command gets `refused` with `business_rule`.
+- The text `refused` is refused after its write, with `business_rule`, and the write rolls back.
+- A `pile_id` that is not a string gets `refused` with `validation`, and an id with no pile gets `refused` with `out_of_scope`.
+
 ## Layout
 
 | Path | Holds |

@@ -1,16 +1,17 @@
 <?php
 
-namespace VitisStudio\OfflineSync\Tests\Fixtures;
+namespace VitisStudio\OfflineSync\Tests\Workbench;
 
 use Illuminate\Support\Facades\Validator;
 use VitisStudio\OfflineSync\Commands\Command;
 use VitisStudio\OfflineSync\Commands\CommandRefused;
 use VitisStudio\OfflineSync\Commands\SyncCommand;
-use VitisStudio\OfflineSync\Tests\Workbench\ConformancePile;
+use VitisStudio\OfflineSync\Enums\RejectionReason;
 
 /**
- * Appends the payload's text to a pile's notes, so the notes show which commands ran and in what
- * order. The text 'forbidden' fails authorize, and 'refused' is refused after its write.
+ * The fixture command `pile.append_note` of conformance/README.md. It appends the payload's text
+ * to a pile's notes, so the notes show which commands ran and in what order. The text
+ * 'forbidden' fails authorize, and 'refused' is refused after its write.
  */
 class AppendNote implements SyncCommand
 {
@@ -23,7 +24,7 @@ class AppendNote implements SyncCommand
     {
         Validator::validate($command->payload, ['pile_id' => 'required|string', 'text' => 'required|string']);
 
-        $pile = ConformancePile::findOrFail($command->payload['pile_id']);
+        $pile = ConformancePile::find($command->payload['pile_id']) ?? throw new CommandRefused('No such pile.', RejectionReason::OutOfScope);
         $pile->forceFill(['notes' => $pile->notes.$command->payload['text']])->save();
 
         if ($command->payload['text'] === 'refused') {
