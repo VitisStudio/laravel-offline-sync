@@ -46,8 +46,14 @@ function explainMySql(string $marker, Closure $run): array
     return array_values(array_map('trim', array_filter(explode("\n", $plan), fn (string $line) => preg_match('/ scan | lookup | using /i', $line) === 1)));
 }
 
-/** 100,000 piles in 500 projects, and 1,000,000 changes: change i rewrites pile i % 100,000. */
-function seedMySqlPullProbe(): User
+/**
+ * 100,000 piles in 500 projects, and 1,000,000 changes: change i rewrites pile i % 100,000, in
+ * project i % 500. Returns two office users whose groups the first pull records: near is in
+ * projects 0 and 401 to 499, where the 100 newest changes fall, and far is in projects 0 to 49.
+ *
+ * @return array{near: User, far: User}
+ */
+function seedMySqlPullProbe(): array
 {
     config(['offline-sync.models' => [Pile::class => []], 'offline-sync.resolver' => GroupsFromUser::class]);
     $seeded = hrtime(true);
@@ -63,11 +69,16 @@ function seedMySqlPullProbe(): User
             SELECT 'piles', record_id, 'status', max(version) FROM sync_changes GROUP BY record_id");
     });
 
-    $user = User::create(['key' => 'office', 'groups' => array_map(fn ($p) => "project:{$p}", range(0, 49)), 'api_token' => 'office']);
-    test()->actingAs($user)->getJson('/sync/pull?cursor=999999999&schema=1')->assertOk();
+    $users = [];
+
+    foreach (['near' => [0, ...range(401, 499)], 'far' => range(0, 49)] as $key => $projects) {
+        $users[$key] = User::create(['key' => $key, 'groups' => array_map(fn ($p) => "project:{$p}", $projects), 'api_token' => $key]);
+        test()->actingAs($users[$key])->getJson('/sync/pull?cursor=999999999&schema=1')->assertOk();
+    }
+
     fwrite(STDOUT, sprintf("\n  seeded in %.1f s\n", (hrtime(true) - $seeded) / 1e9));
 
-    return $user;
+    return $users;
 }
 
 /** @return array{p50: float, p95: float, listed: int} */
@@ -96,14 +107,14 @@ function probeMySqlPull(User $user, int $cursor, int $runs): array
 
 it('pulls from 100 and from 100,000 changes back within the Postgres limits, through the version and groups indexes', function () {
     ini_set('memory_limit', '512M');
-    $user = seedMySqlPullProbe();
-    $near = probeMySqlPull($user, 1000000 - 100, 200);
-    $far = probeMySqlPull($user, 1000000 - 100000, 20);
-    $pull = fn (int $cursor) => fn () => test()->actingAs($user)->getJson("/sync/pull?cursor={$cursor}&schema=1")->assertOk();
+    $users = seedMySqlPullProbe();
+    $near = probeMySqlPull($users['near'], 1000000 - 100, 200);
+    $far = probeMySqlPull($users['far'], 1000000 - 100000, 20);
+    $pull = fn (User $user, int $cursor) => fn () => test()->actingAs($user)->getJson("/sync/pull?cursor={$cursor}&schema=1")->assertOk();
     $plans = [
-        '100 changes back' => explainMySql('WITH bounds AS', $pull(1000000 - 100)),
-        '100,000 changes back' => explainMySql('WITH bounds AS', $pull(1000000 - 100000)),
-        'cursor 0' => explainMySql('WITH bounds AS', $pull(0)),
+        '100 changes back' => explainMySql('WITH bounds AS', $pull($users['near'], 1000000 - 100)),
+        '100,000 changes back' => explainMySql('WITH bounds AS', $pull($users['far'], 1000000 - 100000)),
+        'cursor 0' => explainMySql('WITH bounds AS', $pull($users['far'], 0)),
     ];
 
     fwrite(STDOUT, sprintf("  pull listing %d rows from 100 changes back, 200 runs: p50 %.2f ms, p95 %.2f ms\n", $near['listed'], $near['p50'], $near['p95']));
@@ -115,7 +126,7 @@ it('pulls from 100 and from 100,000 changes back within the Postgres limits, thr
 
     $listing = fn (array $plan) => implode("\n", array_filter($plan, fn (string $line) => str_contains($line, ' on c ')));
 
-    expect($near['listed'])->toBeGreaterThan(0)
+    expect($near['listed'])->toBe(100)
         ->and($near['p95'])->toBeLessThan(50.0)
         ->and($far['listed'])->toBe(10000)
         ->and($far['p95'])->toBeLessThan(2000.0)

@@ -51,7 +51,7 @@ The request has no body. The server returns the test build to its empty state.
 
 - It deletes every user and every token.
 - It deletes every row of each [fixture table](#fixture-tables).
-- It deletes every row of the six sync tables.
+- It deletes every row of the seven sync tables.
 - It restarts `sync_version_seq`, so that the next version is 1.
 - It forgets every hold. See [Held seeds](#held-seeds).
 
