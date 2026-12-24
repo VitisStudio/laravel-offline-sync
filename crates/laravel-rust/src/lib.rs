@@ -11,6 +11,7 @@ mod config;
 pub mod enums;
 pub mod groups;
 pub mod log;
+pub mod merge;
 pub mod pipes;
 mod provider;
 mod pull;
