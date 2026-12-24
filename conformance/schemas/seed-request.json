@@ -1,0 +1,69 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/conformance/schemas/seed-request.json",
+	"title": "POST /_sync-test/seed request body",
+	"type": "object",
+	"properties": {
+		"users": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"key": {
+						"$ref": "#/$defs/userKey"
+					},
+					"groups": {
+						"$ref": "../../protocol/schemas/common.json#/$defs/groupList"
+					}
+				},
+				"required": [
+					"key",
+					"groups"
+				],
+				"additionalProperties": false
+			}
+		},
+		"records": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"table": {
+						"$ref": "../../protocol/schemas/common.json#/$defs/tableName"
+					},
+					"id": {
+						"$ref": "../../protocol/schemas/common.json#/$defs/recordId"
+					},
+					"fields": {
+						"type": "object",
+						"propertyNames": {
+							"$ref": "../../protocol/schemas/common.json#/$defs/fieldName",
+							"not": {
+								"const": "id"
+							}
+						}
+					},
+					"deleted": {
+						"type": "boolean"
+					}
+				},
+				"required": [
+					"table",
+					"id",
+					"fields"
+				],
+				"additionalProperties": false
+			}
+		}
+	},
+	"required": [
+		"users"
+	],
+	"additionalProperties": false,
+	"$defs": {
+		"userKey": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9_]*$"
+		}
+	}
+}
