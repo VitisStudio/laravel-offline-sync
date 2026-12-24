@@ -4,10 +4,13 @@
 //! that `DATABASE_URL` names. `make:sync-fields Pile` and `make:sync-fields PilePhoto` wrote the
 //! triggers' migrations, with `APP_BASE_PATH=examples/app`.
 //!
-//! `cargo run --example test_app` serves the sync routes behind a bearer token guard. With
-//! `OFFLINE_SYNC_TEST_BUILD=true` outside production it also serves the seeding routes of
-//! conformance/README.md, which is the test build the conformance suite runs against.
+//! `cargo run --example test_app` serves the sync routes and the `SyncChanged` channel
+//! authorization behind a bearer token guard, `sync:nudge` broadcasts, and `reverb:start` runs the
+//! WebSocket server. Built with `--features test-build` and run with `OFFLINE_SYNC_TEST_BUILD=true`
+//! outside production, it also serves the seeding routes of conformance/README.md, which is the
+//! test build the conformance suite runs against.
 
+#[cfg(feature = "test-build")]
 #[path = "app/test_build.rs"]
 mod test_build;
 
@@ -15,6 +18,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use laravel::auth::{Authenticatable, Authenticate, RequestGuard};
+use laravel::broadcast::Channels;
 use laravel::console::{Console, command};
 use laravel::container::singleton;
 use laravel::db;
@@ -306,13 +310,20 @@ fn main() -> ExitCode {
                 .push_pipe::<PilePhoto, AllowPush>();
             app.sync_commands().add::<AppendNote>("pile.append_note");
             app.discover(env!("CARGO_CRATE_NAME"));
+            #[cfg(feature = "test-build")]
             test_build::register(app);
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route
                     .middleware(Authenticate::via::<SyncTestTokens>())
-                    .group(laravel_offline_sync::routes::<GroupsFromUser>);
+                    .group(|route| {
+                        laravel_offline_sync::routes::<GroupsFromUser>(route);
+                        let mut channels = Channels::default();
+                        laravel_offline_sync::channels::<TestUser>(&mut channels);
+                        route.post("/broadcasting/auth", channels);
+                    });
+                #[cfg(feature = "test-build")]
                 test_build::routes(route);
             });
         })
