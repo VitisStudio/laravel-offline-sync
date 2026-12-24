@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use laravel::auth::{Authenticatable, Authenticate, RequestGuard};
+use laravel::broadcast::Channels;
 use laravel::container::singleton;
 use laravel::db;
 use laravel::db::Builder;
@@ -297,7 +298,12 @@ fn configure(
             routing.routes(|route| {
                 route
                     .middleware(Authenticate::via::<Tokens>())
-                    .group(laravel_offline_sync::routes::<Groups>);
+                    .group(|route| {
+                        laravel_offline_sync::routes::<Groups>(route);
+                        let mut channels = Channels::default();
+                        laravel_offline_sync::channels::<User>(&mut channels);
+                        route.post("/broadcasting/auth", channels);
+                    });
             });
         })
         .create()
