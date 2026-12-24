@@ -136,7 +136,7 @@ final class PostgresPullStore
      *
      * @param  list<string>  $values
      */
-    private static function textArray(array $values): string
+    public static function textArray(array $values): string
     {
         return '{'.implode(',', array_map(fn (string $value) => '"'.addcslashes($value, '"\\').'"', $values)).'}';
     }
