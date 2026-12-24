@@ -24,8 +24,8 @@ use laravel::model::{Column, create, model};
 use laravel::task;
 use laravel::time::Timestamp;
 use laravel_offline_sync::{
-    FieldPolicy, LoadStrategy, OfflineSyncServiceProvider, RegistersSyncModels as _, SyncField,
-    SyncGroup, SyncGroupResolver, Synced,
+    FieldPolicy, LoadStrategy, OfflineSyncServiceProvider, PushPipe, PushRecord, PushVerdict,
+    RegistersSyncModels as _, SyncField, SyncGroup, SyncGroupResolver, Synced,
 };
 
 laravel::db::migrations!(fn migrations = "examples/app/database/migrations");
@@ -148,6 +148,19 @@ impl SyncGroupResolver for GroupsFromUser {
     }
 }
 
+/// The test build's push authorization: every write that the user's groups and the pull pipes
+/// allow. A model with no push pipe at all would refuse every write.
+#[singleton]
+pub struct AllowPush;
+
+impl<M: Synced> PushPipe<M> for AllowPush {
+    type User = TestUser;
+
+    async fn push(&self, _: &TestUser, _: &mut PushRecord<M>) -> laravel::Result<PushVerdict> {
+        Ok(PushVerdict::Pass)
+    }
+}
+
 /// Save piles from many tasks at once, each save its own transaction, then check that
 /// sync_changes holds one version per save with no gaps and no repeats.
 #[command("sync:write-piles")]
@@ -236,7 +249,11 @@ fn main() -> ExitCode {
             providers.add(OfflineSyncServiceProvider);
         })
         .with_services(|app| {
-            app.sync_models().add::<Pile>().add::<PilePhoto>();
+            app.sync_models()
+                .add::<Pile>()
+                .add::<PilePhoto>()
+                .push_pipe::<Pile, AllowPush>()
+                .push_pipe::<PilePhoto, AllowPush>();
             app.discover(env!("CARGO_CRATE_NAME"));
             test_build::register(app);
         })
