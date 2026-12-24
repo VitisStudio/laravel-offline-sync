@@ -5,6 +5,7 @@ namespace VitisStudio\OfflineSync\Pull;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use stdClass;
+use VitisStudio\OfflineSync\Commands\CommandRows;
 use VitisStudio\OfflineSync\Groups\UserGroups;
 
 /** GET /sync/pull: every change after the cursor in the user's sync groups. */
@@ -13,7 +14,7 @@ final class PullController
     /** The largest version a JSON integer holds exactly, 2^53 - 1. */
     private const int MAX_VERSION = 9007199254740991;
 
-    public function __invoke(Request $request, UserGroups $userGroups, PostgresPullStore $store, VisibleRecords $records): JsonResponse
+    public function __invoke(Request $request, UserGroups $userGroups, PostgresPullStore $store, VisibleRecords $records, CommandRows $commands): JsonResponse
     {
         $cursor = self::queryInteger($request->query('cursor'));
         $schema = self::queryInteger($request->query('schema'));
@@ -28,8 +29,9 @@ final class PullController
 
         $models = SyncModels::fromConfig();
         $user = $request->user();
+        $userId = (string) $user->getAuthIdentifier();
         $groups = $userGroups->refresh($user);
-        $window = $store->read($cursor, (string) $user->getAuthIdentifier(), $models->tables());
+        $window = $store->read($cursor, $userId, [...$models->tables(), CommandRows::TABLE]);
 
         if ($window->reset) {
             return self::respond($window->cursor, true, [], [], []);
@@ -38,7 +40,9 @@ final class PullController
         $changes = [];
 
         foreach ($window->listed as $table => $listed) {
-            $changes[$table] = $records->rows($user, $groups, $models->forTable($table), $listed);
+            $changes[$table] = $table === CommandRows::TABLE
+                ? $commands->rows($userId, $listed)
+                : $records->rows($user, $groups, $models->forTable($table), $listed);
         }
 
         return self::respond($window->cursor, false, $window->joined, $window->left, $changes);

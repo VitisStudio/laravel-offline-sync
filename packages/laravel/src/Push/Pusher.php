@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use VitisStudio\OfflineSync\Commands\CommandRunner;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Enums\ChangeOperation;
 use VitisStudio\OfflineSync\Enums\FieldPolicy;
@@ -38,11 +39,12 @@ final class Pusher
         private readonly PushPipes $pushPipes,
         private readonly PostgresPullStore $pullStore,
         private readonly PostgresPushStore $store,
+        private readonly CommandRunner $commands,
     ) {}
 
     /**
      * @param  list<string>  $groups  The user's current groups.
-     * @return list<array<string, mixed>> One result for each change, in request order.
+     * @return array{changes: list<array<string, mixed>>, commands: list<array<string, mixed>>} One result for each change and each command, in request order.
      */
     public function push(Authenticatable $user, array $groups, SyncModels $models, PushRequest $push): array
     {
@@ -56,13 +58,15 @@ final class Pusher
                 $drafts[] = $this->resolve($draft, $user, $groups, $models, $stored, $rows[$change->table][$change->id] ?? null, isset($existing[$change->table][$change->id]), $versions[$change->table][$change->id] ?? []);
             }
 
+            $commands = $this->commands->run($user, $push->device, $push->commands);
+
             // Every write to a synced table is done. From here the transaction holds the sync lock.
             $this->store->logNow();
             $this->version($drafts);
 
             $this->store->store(array_merge(...array_map(fn (ChangeDraft $draft) => $draft->newOutcomes(), $drafts)), (string) $user->getAuthIdentifier(), $push->device);
 
-            return array_map(fn (ChangeDraft $draft) => $draft->response(), $drafts);
+            return ['changes' => array_map(fn (ChangeDraft $draft) => $draft->response(), $drafts), 'commands' => $commands];
         });
     }
 

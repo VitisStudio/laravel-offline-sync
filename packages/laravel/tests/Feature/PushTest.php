@@ -350,13 +350,6 @@ it('refuses a table that does not sync, with validation', function () {
         ->toBe(['table' => 'installs', 'id' => 'x', 'outcome' => 'rejected', 'reason' => 'validation', 'message' => 'installs is not a synced table.']);
 });
 
-it('keeps every command pending until commands run, so the client sends it again', function () {
-    $push = push(pusher(), [], [['id' => 'cmd-1', 'seq' => 1, 'name' => 'crew.punch', 'payload' => ['type' => 'in']]]);
-
-    $push->assertOk()->assertExactJson(['changes' => [], 'commands' => [['id' => 'cmd-1', 'status' => 'pending']]]);
-    expect(DB::table('sync_commands')->count())->toBe(0);
-});
-
 it('answers 422 for a body that breaks the push schema, and 409 for another schema version', function (array $body) {
     $this->actingAs(pusher())->postJson('/sync/push?schema=1', $body)->assertStatus(422)->assertJsonStructure(['message']);
 })->with([

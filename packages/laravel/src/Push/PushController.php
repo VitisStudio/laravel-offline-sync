@@ -4,11 +4,10 @@ namespace VitisStudio\OfflineSync\Push;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use VitisStudio\OfflineSync\Enums\CommandStatus;
 use VitisStudio\OfflineSync\Groups\UserGroups;
 use VitisStudio\OfflineSync\Pull\SyncModels;
 
-/** POST /sync/push: each pushed change merged field by field, each with its outcome. */
+/** POST /sync/push: each pushed change merged field by field, and each command run once, each with its outcome. */
 final class PushController
 {
     public function __invoke(Request $request, UserGroups $userGroups, Pusher $pusher): JsonResponse
@@ -27,11 +26,9 @@ final class PushController
         $models = SyncModels::fromConfig();
         $user = $request->user();
 
-        return response()->json([
-            'changes' => $pusher->push($user, $userGroups->refresh($user), $models, $push),
-            // Commands run from L5 on. Until then each stays pending, so the client keeps it and
-            // sends it again, and no command is lost or refused for good.
-            'commands' => array_map(fn (string $id) => ['id' => $id, 'status' => CommandStatus::Pending->value], $push->commandIds),
-        ], options: JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+        return response()->json(
+            $pusher->push($user, $userGroups->refresh($user), $models, $push),
+            options: JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION,
+        );
     }
 }

@@ -3,6 +3,7 @@
 namespace VitisStudio\OfflineSync\Push;
 
 use stdClass;
+use VitisStudio\OfflineSync\Commands\PushedCommand;
 use VitisStudio\OfflineSync\Enums\ChangeOperation;
 
 /**
@@ -18,13 +19,13 @@ final readonly class PushRequest
 
     /**
      * @param  list<PushedChange>  $changes
-     * @param  list<string>  $commandIds
+     * @param  list<PushedCommand>  $commands
      */
     public function __construct(
         public int $cursor,
         public string $device,
         public array $changes,
-        public array $commandIds,
+        public array $commands,
     ) {}
 
     public static function parse(string $body): self
@@ -127,7 +128,7 @@ final readonly class PushRequest
         return new PushedChange($change->table, $change->id, $op, $fields, self::hash($change->fields));
     }
 
-    private static function command(mixed $command, int $i): string
+    private static function command(mixed $command, int $i): PushedCommand
     {
         $at = "commands[{$i}]";
 
@@ -143,7 +144,7 @@ final readonly class PushRequest
             throw new InvalidPush("{$at} must have a string id, a positive integer seq, a dotted lowercase name and an object payload.");
         }
 
-        return $command->id;
+        return new PushedCommand($command->id, $command->seq, $command->name, json_encode($command->payload, self::JSON));
     }
 
     /**
