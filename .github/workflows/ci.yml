@@ -267,3 +267,62 @@ jobs:
       - name: Show the server log
         if: failure()
         run: cat "$RUNNER_TEMP/serve.log"
+
+  # The MySQL driver's own tests and probes. The Postgres job above skips them.
+  laravel-mysql:
+    needs: changes
+    if: needs.changes.outputs.laravel == 'true'
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: sync
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_DATABASE: sync
+      DB_USERNAME: root
+      DB_PASSWORD: root
+      XDEBUG_MODE: "off"
+    defaults:
+      run:
+        working-directory: packages/laravel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_mysql
+          coverage: none
+
+      - name: Create the sync tables on MySQL 8.4 with the mysql client
+        working-directory: .
+        run: |
+          mysql -h 127.0.0.1 -uroot -proot -e 'CREATE DATABASE protocol_ddl'
+          mysql -h 127.0.0.1 -uroot -proot protocol_ddl < protocol/sql/mysql/sync_tables.sql
+          count=$(mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'protocol_ddl' AND TABLE_NAME LIKE 'sync\_%'")
+          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      - name: Run the MySQL tests
+        run: vendor/bin/pest --testsuite=MySql
+
+      - name: Run sync:install on an empty database
+        run: |
+          php vendor/bin/testbench db:wipe
+          php vendor/bin/testbench sync:install
+          count=$(mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'sync' AND TABLE_NAME LIKE 'sync\_%'")
+          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
