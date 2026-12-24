@@ -6,16 +6,21 @@
 //! A synced model implements [`Synced`] and is added with `app.sync_models().add::<Pile>()`.
 //! `make:sync-fields Pile` then writes the migration that installs the table's trigger, which
 //! logs every write to the table in `sync_changes`.
+//!
+//! `sync:nudge` listens for those commits and broadcasts [`SyncChanged`] to each user they
+//! concern, on a private channel that [`channels`] authorizes, so devices pull.
 
 mod bootstrap;
 pub mod commands;
 mod config;
 pub mod console;
 pub mod enums;
+pub mod events;
 pub mod groups;
 mod load;
 pub mod log;
 pub mod merge;
+pub mod nudge;
 pub mod pipes;
 mod provider;
 mod pull;
@@ -30,12 +35,14 @@ pub use console::prune::prune;
 pub use enums::{
     ChangeOperation, CommandStatus, FieldPolicy, LoadStrategy, Outcome, RejectionReason,
 };
+pub use events::{SyncChanged, channels};
 pub use groups::{SyncGroup, SyncGroupResolver, groups_changed};
 pub use load::{LoadQuery, load};
 pub use log::{
     LoadKey, RegistersSyncModels, SyncField, SyncModels, Synced, SyncedTable, TriggerState,
     trigger_sql, trigger_state,
 };
+pub use nudge::Nudger;
 pub use pipes::pull::PullPipe;
 pub use pipes::push::{PushPipe, PushRecord, PushRefusal, PushValues, PushVerdict};
 pub use provider::OfflineSyncServiceProvider;

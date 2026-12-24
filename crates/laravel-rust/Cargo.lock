@@ -1531,11 +1531,16 @@ dependencies = [
 name = "laravel-offline-sync"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "laravel-rust",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "webpki-roots",
 ]
 
 [[package]]
