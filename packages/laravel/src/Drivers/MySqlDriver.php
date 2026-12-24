@@ -134,9 +134,23 @@ final readonly class MySqlDriver implements SyncDriver
         return ["JSON_OVERLAPS({$column}->'$', CAST(? AS JSON))", [json_encode(array_values($groups), JSON_THROW_ON_ERROR)]];
     }
 
+    /**
+     * One byte-for-byte IN list per declared group rather than JSON_OVERLAPS over the row's JSON
+     * array: a bootstrap filters every row of the table, and building the array costs it about
+     * three times as much.
+     */
     public function rowGroupsOverlap(SyncedTable $table, array $groups): array
     {
-        return ["JSON_OVERLAPS({$this->groups($table, self::identifier($table->table).'.')}, CAST(? AS JSON))", [json_encode(array_values($groups), JSON_THROW_ON_ERROR)]];
+        $groups = array_values($groups);
+
+        if ($groups === []) {
+            return ['1 = 0', []];
+        }
+
+        $list = '('.implode(', ', array_fill(0, count($groups), '?')).')';
+        $conditions = array_map(fn (string $group) => "CAST({$group} AS binary) IN {$list}", $this->groupList($table, self::identifier($table->table).'.'));
+
+        return ['('.implode(' OR ', $conditions).')', array_merge(...array_fill(0, count($conditions), $groups))];
     }
 
     public function rowSyncColumns(SyncedTable $table): array
@@ -242,6 +256,16 @@ final readonly class MySqlDriver implements SyncDriver
      */
     private function groups(SyncedTable $table, string $row): string
     {
+        return 'JSON_ARRAY('.implode(', ', $this->groupList($table, $row)).')';
+    }
+
+    /**
+     * Each declared group as a SQL string expression, null when its column or expression is.
+     *
+     * @return list<string>
+     */
+    private function groupList(SyncedTable $table, string $row): array
+    {
         $groups = [];
 
         foreach ($table->groups as $name => $value) {
@@ -252,7 +276,7 @@ final readonly class MySqlDriver implements SyncDriver
             };
         }
 
-        return 'JSON_ARRAY('.implode(', ', $groups).')';
+        return $groups;
     }
 
     /** @return array<string, object{EVENT_MANIPULATION: string, ACTION_TIMING: string, ACTION_STATEMENT: string}> */
