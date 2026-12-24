@@ -103,6 +103,14 @@ final class MySqlPushStore implements PushStore
      */
     public function rowsLocked(): void
     {
+        // A push inside an outer transaction, as in a RefreshDatabase test, may hold the sync
+        // lock already, so it stamps on its own connection and keeps the lock to the end.
+        if (DB::transactionLevel() > 1) {
+            $this->logNow();
+
+            return;
+        }
+
         $this->stamper->aside()->stamp();
     }
 

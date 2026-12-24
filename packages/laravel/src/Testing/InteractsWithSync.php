@@ -104,12 +104,13 @@ trait InteractsWithSync
     }
 
     /**
-     * The sync triggers log a write when its transaction commits. A test that runs inside a
-     * transaction, as RefreshDatabase does, never commits, so this fires them now instead.
+     * The Postgres sync triggers log a write when its transaction commits. A test that runs
+     * inside a transaction, as RefreshDatabase does, never commits, so this fires them now
+     * instead. On MySQL a stamp on the test's own connection already numbers its writes.
      */
     private function logPendingWrites(): void
     {
-        if (DB::transactionLevel() > 0) {
+        if (DB::transactionLevel() > 0 && DB::getDriverName() === 'pgsql') {
             DB::statement('SET CONSTRAINTS ALL IMMEDIATE');
         }
     }
