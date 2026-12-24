@@ -19,6 +19,7 @@ ALTER SEQUENCE sync_version_seq OWNED BY sync_changes.version;
 CREATE INDEX sync_changes_groups_idx ON sync_changes USING gin (groups);
 CREATE INDEX sync_changes_created_at_idx ON sync_changes (created_at);
 CREATE INDEX sync_changes_xact_id_idx ON sync_changes (xact_id);
+CREATE INDEX sync_changes_record_idx ON sync_changes (table_name, record_id, version);
 
 CREATE TABLE sync_field_versions (
 	table_name text NOT NULL,
@@ -74,6 +75,13 @@ CREATE TABLE sync_user_groups (
 );
 
 CREATE INDEX sync_user_groups_current_idx ON sync_user_groups (group_key) WHERE left_version IS NULL;
+
+-- One row for each prune that deleted changes, with the highest version it deleted. The log holds
+-- every change above the highest pruned_through, so only a cursor below it resets.
+CREATE TABLE sync_prunes (
+	pruned_through bigint PRIMARY KEY,
+	pruned_at timestamptz NOT NULL DEFAULT now()
+);
 
 -- Appends one change to the version log and gives each field in p_fields the change's version.
 -- A synced table's trigger calls it at commit. The lock comes before nextval, so versions are

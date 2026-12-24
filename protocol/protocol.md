@@ -418,13 +418,15 @@ Two things defeat the design, and a server does not support them:
 
 A pull reads its change list, its cursor, the reset check, and the user's joined and left groups in one SQL statement. One statement sees one snapshot at any isolation level, so the cursor never passes a change that the pull did not list. The protocol never relies on a transaction isolation level.
 
-The cursor is the higher of the newest `sync_changes` version and the newest `joined_version` or `left_version` of the user. A pull that sees no new change in the user's groups still moves the cursor to the newest version.
+The cursor is the highest of the newest `sync_changes` version, the newest `joined_version` or `left_version` of the user, and the prune watermark (see [Log retention](#log-retention)). A pull that sees no new change in the user's groups still moves the cursor to the newest version.
 
 This statement meets the rule. `$1` is the request cursor and `$2` is the user id.
 
 ```sql
 WITH bounds AS (
-	SELECT min(version) AS oldest, max(version) AS newest FROM sync_changes
+	SELECT
+		(SELECT max(version) FROM sync_changes) AS newest,
+		(SELECT coalesce(max(pruned_through), 0) FROM sync_prunes) AS pruned
 ), user_groups AS (
 	SELECT
 		coalesce(max(greatest(joined_version, left_version)), 0) AS newest,
@@ -433,21 +435,31 @@ WITH bounds AS (
 		coalesce(array_agg(group_key) FILTER (WHERE left_version > $1), '{}') AS left_groups
 	FROM sync_user_groups
 	WHERE user_id = $2
+), head AS (
+	SELECT greatest(coalesce(b.newest, 0), g.newest, b.pruned) AS cursor, b.pruned, g.*
+	FROM bounds b CROSS JOIN user_groups g
 ), listed AS (
-	SELECT c.version, c.table_name, c.record_id, c.op
+	SELECT c.table_name, c.record_id, max(c.version) AS version
 	FROM sync_changes c, user_groups g
 	WHERE c.version > $1 AND c.groups && g.current_groups
+	GROUP BY c.table_name, c.record_id
 )
 SELECT
-	greatest(coalesce(b.newest, 0), g.newest) AS cursor,
-	$1 > greatest(coalesce(b.newest, 0), g.newest) OR $1 < coalesce(b.oldest, 1) - 1 AS reset,
-	g.joined, g.left_groups,
-	l.version, l.table_name, l.record_id, l.op
-FROM bounds b
-CROSS JOIN user_groups g
+	h.cursor,
+	$1 > h.cursor OR $1 < h.pruned AS reset,
+	h.joined, h.left_groups,
+	l.table_name, l.record_id,
+	(
+		SELECT c.groups FROM sync_changes c
+		WHERE c.table_name = l.table_name AND c.record_id = l.record_id
+		ORDER BY c.version DESC LIMIT 1
+	) AS record_groups
+FROM head h
 LEFT JOIN listed l ON true
 ORDER BY l.version;
 ```
+
+A record's groups come from its newest `sync_changes` row, which the index on `(table_name, record_id, version)` finds in one probe, so a pull from far back never scans the whole log.
 
 The pull then loads the listed records. A record may already hold a newer write. The next pull sends that write again, which is harmless.
 
@@ -456,15 +468,16 @@ The pull then loads the listed records. A record may already hold a newer write.
 A pull gets `reset: true` in either case.
 
 - The cursor is higher than the newest version that the server could have given this user. This happens after a database restore.
-- A version above the cursor was pruned. The check is `cursor < oldest kept version - 1`. A gap in the sequence from a rolled-back transaction can cause a reset that was not needed, which costs a bootstrap and loses nothing.
+- A version above the cursor was pruned. The check is `cursor < watermark`, where the watermark is the highest `pruned_through` in `sync_prunes`, or `0` before the first prune. A gap in the sequence, or a version that went to a group change, never causes a reset.
 
 After a reset, the client bootstraps again, loads its loaded keys again, and keeps its unsent changes. A full reset is needed only after a schema change or when the cursor is older than the retention. A change in the user's groups never needs a reset.
 
 ## Log retention
 
 - The server keeps `sync_changes` rows for 30 days by default. A daily prune deletes older rows.
-- The prune never deletes the row with the highest version, so the reset check always has an oldest kept version.
-- The prune may delete `sync_user_groups` rows whose `left_version` is lower than the oldest kept version.
+- A prune finds the highest version among the rows older than the retention, deletes every row up to and including that version, and records it as `pruned_through` in `sync_prunes`, in one transaction. The log then holds every change above the watermark.
+- A prune that finds no row older than the retention changes nothing.
+- The prune may delete `sync_user_groups` rows whose `left_version` is at or below the watermark, because a cursor that may still see that change resets.
 - Field versions live in `sync_field_versions`, which the prune does not touch. Pruning loses nothing that a merge needs.
 
 ## Client rules
@@ -483,11 +496,12 @@ The protocol fixes these tables, so every server creates the same ones. [`sql/sy
 
 | Table | Holds | Key |
 | --- | --- | --- |
-| `sync_changes` | The version log. One row for each written record, with the record's groups in a `text[]` column under a GIN index, and the writing transaction's id in `xact_id`. | `version`, from `sync_version_seq` |
+| `sync_changes` | The version log. One row for each written record, with the record's groups in a `text[]` column under a GIN index, and the writing transaction's id in `xact_id`. An index on `(table_name, record_id, version)` finds a record's newest row. | `version`, from `sync_version_seq` |
 | `sync_field_versions` | The version that last wrote each field of each record. | `table_name`, `record_id`, `field` |
 | `sync_mutations` | Every outcome, with its result as sent on the wire. | Unique index on the outcome key, `NULLS NOT DISTINCT` |
 | `sync_commands` | Commands, their status, and their results. | `id`, and unique `device_id`, `seq` |
 | `sync_user_groups` | Each user's groups, with the version at which the user joined or left each group. | `user_id`, `group_key` |
+| `sync_prunes` | Each prune that deleted changes, with the highest version it deleted. The highest `pruned_through` is the watermark of the reset check. | `pruned_through` |
 
 Each synced app table has a string `id` primary key, a nullable `deleted_at` timestamp, and the triggers that the section The cursor never skips a change describes. A delete is a soft delete, so the server can tell `deleted_on_server` from `out_of_scope`.
 

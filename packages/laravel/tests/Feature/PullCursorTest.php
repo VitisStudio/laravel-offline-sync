@@ -90,9 +90,6 @@ it('gives a write its version only at commit, so a pull never passes a write sti
 });
 
 it('would skip the earlier version if a writer took no lock, which is what the test above guards', function () {
-    // A committed change outside alice's groups keeps the oldest kept version below the race,
-    // so the reset check cannot hide the skip.
-    Pile::create(['company_id' => 3, 'project_id' => 1]);
     $user = User::create(['key' => 'alice', 'groups' => ['company:1', 'company:2'], 'api_token' => 'alice']);
     pulledIds($user, 0, $cursor);
     $insert = "INSERT INTO sync_changes (table_name, record_id, op, groups) VALUES ('piles', ?, 'create', ?::text[]) RETURNING version";

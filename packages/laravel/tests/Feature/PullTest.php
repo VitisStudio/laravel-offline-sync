@@ -168,16 +168,38 @@ it('resets a cursor newer than any version the server gave out', function () {
     pull($user, 999)->assertOk()->assertExactJson(['cursor' => 2, 'reset' => true, 'groups' => ['joined' => [], 'left' => []], 'changes' => []]);
 });
 
-it('resets a cursor older than the oldest kept change, and serves the cursor just below it', function () {
+it('resets a cursor below the newest prune\'s watermark, and serves the watermark itself', function () {
     $user = syncUser(['company:7']);
     foreach (range(1, 4) as $project) {
         Pile::create(['company_id' => 7, 'project_id' => $project]);
     }
-    $oldest = (int) DB::table('sync_changes')->min('version');
-    DB::table('sync_changes')->where('version', '<', $oldest + 2)->delete();
+    $through = (int) DB::table('sync_changes')->min('version') + 1;
+    DB::table('sync_changes')->where('version', '<=', $through)->delete();
+    DB::table('sync_prunes')->insert(['pruned_through' => $through]);
 
-    expect(pull($user, $oldest)->json('reset'))->toBeTrue()
-        ->and(pull($user, $oldest + 1)->json('reset'))->toBeFalse();
+    expect(pull($user, $through - 1)->json('reset'))->toBeTrue()
+        ->and(pull($user, $through)->json('reset'))->toBeFalse()
+        ->and(pull($user, $through)->json('changes.piles.upserted'))->toHaveCount(2);
+});
+
+it('serves cursor 0 on a fresh server whose first version went to a group join', function () {
+    $user = syncUser(['company:7']);
+    pull($user, 0)->assertOk();
+    $pile = Pile::create(['company_id' => 7, 'project_id' => 1]);
+
+    expect((int) DB::table('sync_changes')->min('version'))->toBe(2);
+    pull($user, 0)->assertOk()->assertJsonPath('reset', false)->assertJsonPath('changes.piles.upserted.0.id', $pile->id);
+});
+
+it('keeps a cursor at the watermark valid when the prune deleted the whole log', function () {
+    $user = syncUser(['company:7']);
+    pull($user, 0)->assertOk();
+    Pile::create(['company_id' => 7, 'project_id' => 1]);
+    $through = (int) DB::table('sync_changes')->max('version');
+    DB::table('sync_changes')->delete();
+    DB::table('sync_prunes')->insert(['pruned_through' => $through]);
+
+    pull($user, $through)->assertOk()->assertJsonPath('reset', false)->assertJsonPath('cursor', $through);
 });
 
 it('runs the global pull pipes, then the model\'s own, and lists what they hide as deleted', function () {
