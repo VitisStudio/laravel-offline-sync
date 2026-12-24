@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The suite's own tests, then the smoke scenario against the stub server.
+  # The suite's own tests, then the scenarios against the stub server.
   suite:
     runs-on: ubuntu-latest
     defaults:
@@ -37,5 +37,67 @@ jobs:
       - name: Run the suite's own tests
         run: vendor/bin/pest --testsuite=self --colors=never
 
-      - name: Run the smoke scenario against the stub server
+      - name: Check that the scenarios fail against the stub server
         run: scripts/check-stubs
+
+  # The whole suite against the laravel-php test build, over HTTP only.
+  laravel-php:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sync
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      OFFLINE_SYNC_TEST_BUILD: "true"
+      XDEBUG_MODE: "off"
+      SYNC_BASE_URL: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          tools: composer
+          extensions: pdo_pgsql
+          coverage: none
+
+      - name: Install the server and the suite
+        run: |
+          composer update --working-dir=packages/laravel --no-interaction --no-progress --prefer-dist
+          composer install --working-dir=conformance --no-interaction --no-progress
+
+      - name: Start the test build
+        working-directory: packages/laravel
+        run: |
+          php vendor/bin/testbench migrate:fresh
+          PHP_CLI_SERVER_WORKERS=4 nohup php vendor/bin/testbench serve --port=8000 --no-reload > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for _ in $(seq 50); do
+            curl -s -o /dev/null -X POST "$SYNC_BASE_URL/_sync-test/reset" && exit 0
+            sleep 0.2
+          done
+          cat "$RUNNER_TEMP/serve.log"
+          exit 1
+
+      - name: Run the suite
+        working-directory: conformance
+        run: |
+          set +e
+          start=$(date +%s.%N)
+          vendor/bin/pest --testsuite=scenarios --colors=never
+          status=$?
+          seconds=$(echo "$(date +%s.%N) - $start" | bc)
+          printf 'Conformance suite against laravel-php: %.1f s\n' "$seconds" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Show the server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/serve.log"
