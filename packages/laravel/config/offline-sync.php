@@ -24,11 +24,4 @@ return [
     */
     'retention_days' => (int) env('OFFLINE_SYNC_RETENTION_DAYS', 30),
 
-    /*
-    | The advisory lock that every write to synced data takes first. protocol.md fixes
-    | the key, the ASCII bytes of "offsync!" as a signed 64-bit integer, so that every
-    | server on one database queues behind the same lock. Do not change it.
-    */
-    'lock_key' => 8027216031979037473,
-
 ];
