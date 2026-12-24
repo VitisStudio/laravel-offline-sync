@@ -45,6 +45,15 @@ interface SyncDriver
     public function groupsOverlap(string $column, array $groups): array;
 
     /**
+     * A condition, with its bindings, that holds when a row of the table, as stored now, shares
+     * a group with $groups. Its groups come from the same SQL as its trigger's.
+     *
+     * @param  list<string>  $groups
+     * @return array{string, list<string>}
+     */
+    public function rowGroupsOverlap(SyncedTable $table, array $groups): array;
+
+    /**
      * Runs the callback in a transaction that writes versions in order with the log, for a
      * write that takes a version without a synced table's trigger, such as a group change.
      *

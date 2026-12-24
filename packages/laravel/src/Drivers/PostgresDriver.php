@@ -124,6 +124,13 @@ final readonly class PostgresDriver implements SyncDriver
         return ["{$column} && ARRAY[{$placeholders}]::text[]", array_values($groups)];
     }
 
+    public function rowGroupsOverlap(SyncedTable $table, array $groups): array
+    {
+        [$function] = $this->names($table);
+
+        return $this->groupsOverlap("{$function}(".self::identifier($table->table).')', $groups);
+    }
+
     public function transaction(Closure $callback): mixed
     {
         return $this->db->transaction(function () use ($callback) {

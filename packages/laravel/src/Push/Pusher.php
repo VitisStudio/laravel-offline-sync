@@ -1,0 +1,448 @@
+<?php
+
+namespace VitisStudio\OfflineSync\Push;
+
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use VitisStudio\OfflineSync\Drivers\SyncedTable;
+use VitisStudio\OfflineSync\Enums\ChangeOperation;
+use VitisStudio\OfflineSync\Enums\FieldPolicy;
+use VitisStudio\OfflineSync\Enums\Outcome;
+use VitisStudio\OfflineSync\Enums\RejectionReason;
+use VitisStudio\OfflineSync\Facades\OfflineSync;
+use VitisStudio\OfflineSync\Merge\FieldDecision;
+use VitisStudio\OfflineSync\Merge\FieldMerge;
+use VitisStudio\OfflineSync\Pipes\Pull\PullPipes;
+use VitisStudio\OfflineSync\Pipes\Push\PushPipes;
+use VitisStudio\OfflineSync\Pipes\Push\PushRecord;
+use VitisStudio\OfflineSync\Pipes\Push\PushRefusal;
+use VitisStudio\OfflineSync\Pull\PostgresPullStore;
+use VitisStudio\OfflineSync\Pull\SyncModel;
+use VitisStudio\OfflineSync\Pull\SyncModels;
+
+/**
+ * The core of a push: load, pipes, field merge, persist, log and outcome, in one transaction,
+ * in that order for every change. A pipe cannot skip a step. Only an infrastructure error
+ * escapes, and it fails the whole push, so a push commits all of its outcomes or none.
+ */
+final class Pusher
+{
+    /** Ids per query, well under Postgres's limit of 65,535 bound parameters. */
+    private const int CHUNK = 1000;
+
+    public function __construct(
+        private readonly PullPipes $pullPipes,
+        private readonly PushPipes $pushPipes,
+        private readonly PostgresPullStore $pullStore,
+        private readonly PostgresPushStore $store,
+    ) {}
+
+    /**
+     * @param  list<string>  $groups  The user's current groups.
+     * @return list<array<string, mixed>> One result for each change, in request order.
+     */
+    public function push(Authenticatable $user, array $groups, SyncModels $models, PushRequest $push): array
+    {
+        return DB::transaction(function () use ($user, $groups, $models, $push) {
+            $stored = $this->store->stored($this->keys($push->changes));
+            [$rows, $existing, $versions] = $this->lock($user, $groups, $models, $push->changes);
+            $drafts = [];
+
+            foreach ($push->changes as $change) {
+                $draft = new ChangeDraft($change);
+                $drafts[] = $this->resolve($draft, $user, $groups, $models, $stored, $rows[$change->table][$change->id] ?? null, isset($existing[$change->table][$change->id]), $versions[$change->table][$change->id] ?? []);
+            }
+
+            // Every write to a synced table is done. From here the transaction holds the sync lock.
+            $this->store->logNow();
+            $this->version($drafts);
+
+            $this->store->store(array_merge(...array_map(fn (ChangeDraft $draft) => $draft->newOutcomes(), $drafts)), (string) $user->getAuthIdentifier(), $push->device);
+
+            return array_map(fn (ChangeDraft $draft) => $draft->response(), $drafts);
+        });
+    }
+
+    /**
+     * @param  list<PushedChange>  $changes
+     * @return list<OutcomeKey>
+     */
+    private function keys(array $changes): array
+    {
+        $keys = [];
+
+        foreach ($changes as $change) {
+            $keys[] = $change->recordKey();
+
+            foreach (array_keys($change->fields) as $field) {
+                $keys[] = $change->fieldKey($field);
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * Locks every pushed row that the user can see, in key order, so two pushes lock shared rows
+     * in the same order. A field's version changes only in a transaction that writes its row,
+     * so the versions read after the lock hold until the commit.
+     *
+     * @param  list<string>  $groups
+     * @param  list<PushedChange>  $changes
+     * @return array{array<string, array<string, Model>>, array<string, array<string, true>>, array<string, array<string, array<string, int>>>}
+     */
+    private function lock(Authenticatable $user, array $groups, SyncModels $models, array $changes): array
+    {
+        $ids = $creates = [];
+
+        foreach ($changes as $change) {
+            $ids[$change->table][] = $change->id;
+
+            if ($change->op === ChangeOperation::Create) {
+                $creates[$change->table][] = $change->id;
+            }
+        }
+
+        $rows = $existing = $versions = [];
+
+        foreach (array_intersect_key($ids, array_flip($models->tables())) as $table => $tableIds) {
+            $model = $models->forTable($table);
+
+            foreach (array_chunk($tableIds, self::CHUNK) as $chunk) {
+                $query = $this->visible($user, $groups, $model);
+                $locked = $query->whereKey($chunk)->orderBy($query->getModel()->getQualifiedKeyName())->lockForUpdate()->get();
+
+                foreach ($locked as $row) {
+                    $rows[$table][(string) $row->getKey()] = $row;
+                }
+            }
+
+            // A create of an id that exists outside the user's scope must not learn that it exists.
+            foreach (array_chunk(array_values(array_diff($creates[$table] ?? [], array_keys($rows[$table] ?? []))), self::CHUNK) as $chunk) {
+                foreach ($model->class::withTrashed()->whereKey($chunk)->pluck((new $model->class)->getKeyName()) as $id) {
+                    $existing[$table][(string) $id] = true;
+                }
+            }
+
+            $versions[$table] = $this->pullStore->fieldVersions($table, array_map('strval', array_keys($rows[$table] ?? [])));
+        }
+
+        return [$rows, $existing, $versions];
+    }
+
+    /**
+     * The model's rows that the user can see: in the user's groups, as the row's trigger computes
+     * them, and through the pull pipes. Soft-deleted rows count, so a delete is told apart from
+     * an id the user may not touch.
+     *
+     * @param  list<string>  $groups
+     */
+    private function visible(Authenticatable $user, array $groups, SyncModel $model): Builder
+    {
+        [$condition, $bindings] = OfflineSync::driver()->rowGroupsOverlap(SyncedTable::of(new $model->class), $groups);
+
+        return $this->pullPipes->scope($user, $model, $model->class::withTrashed()->whereRaw($condition, $bindings));
+    }
+
+    /**
+     * @param  list<string>  $groups
+     * @param  array<string, array<string, mixed>>  $stored
+     * @param  array<string, int>  $versions  The row's field versions.
+     */
+    private function resolve(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModels $models, array $stored, ?Model $row, bool $existsElsewhere, array $versions): ChangeDraft
+    {
+        $change = $draft->change;
+
+        if (isset($stored[$change->recordKey()->id()])) {
+            $draft->record = $stored[$change->recordKey()->id()];
+            $draft->recordStored = true;
+
+            return $draft;
+        }
+
+        if (! in_array($change->table, $models->tables(), true)) {
+            return $draft->refuse(RejectionReason::Validation, "{$change->table} is not a synced table.");
+        }
+
+        foreach (array_keys($change->fields) as $field) {
+            if (isset($stored[$change->fieldKey($field)->id()])) {
+                $draft->fields[$field] = $stored[$change->fieldKey($field)->id()];
+                $draft->storedFields[$field] = true;
+            }
+        }
+
+        // A resend of field results gets them back and changes nothing, whatever happened since.
+        if ($change->fields !== [] && count($draft->storedFields) === count($change->fields)) {
+            return $draft;
+        }
+
+        $model = $models->forTable($change->table);
+
+        return match ($change->op) {
+            ChangeOperation::Delete => $this->delete($draft, $user, $model, $row),
+            ChangeOperation::Update => $this->update($draft, $user, $groups, $model, $row, $versions),
+            ChangeOperation::Create => $this->create($draft, $user, $groups, $model, $row, $existsElsewhere),
+        };
+    }
+
+    private function delete(ChangeDraft $draft, Authenticatable $user, SyncModel $model, ?Model $row): ChangeDraft
+    {
+        if ($row === null) {
+            return $draft->refuse(RejectionReason::OutOfScope);
+        }
+
+        if ($row->trashed()) {
+            return $draft->applied();
+        }
+
+        $record = $this->pushPipes->run($model, new PushRecord($user, $model->class, ChangeOperation::Delete, $draft->change->id, $row, []));
+
+        if ($record instanceof PushRefusal) {
+            return $draft->refuse($record->reason, $record->message);
+        }
+
+        $row->delete();
+
+        return $draft->applied();
+    }
+
+    /**
+     * @param  list<string>  $groups
+     * @param  array<string, int>  $versions
+     */
+    private function update(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModel $model, ?Model $row, array $versions): ChangeDraft
+    {
+        if ($row === null) {
+            return $draft->refuse(RejectionReason::OutOfScope);
+        }
+
+        if ($row->trashed()) {
+            return $draft->refuse(RejectionReason::DeletedOnServer);
+        }
+
+        $change = $draft->change;
+        $policies = $row->syncFields();
+        $server = $row->attributesToArray();
+        $pending = array_diff_key($change->fields, $draft->storedFields);
+        $record = $this->pushPipes->run($model, new PushRecord($user, $model->class, ChangeOperation::Update, $change->id, $row, $this->values($pending, $policies)));
+
+        if ($record instanceof PushRefusal) {
+            $serverFields = [];
+
+            foreach (array_keys(array_intersect_key($change->fields, $policies)) as $field) {
+                $serverFields[$field] = ['value' => $server[$field] ?? null, 'version' => $versions[$field] ?? 0];
+            }
+
+            return $draft->refuse($record->reason, $record->message, $serverFields);
+        }
+
+        $writes = [];
+
+        foreach ($pending as $field => $pushed) {
+            if (! isset($policies[$field])) {
+                $draft->fields[$field] = self::notSynced($field, $model);
+
+                continue;
+            }
+
+            $current = $versions[$field] ?? 0;
+            $decision = FieldMerge::update($policies[$field], $pushed->base, $current);
+
+            $draft->fields[$field] = match ($decision->reason) {
+                RejectionReason::FieldConflict => ['outcome' => Outcome::Rejected->value, 'reason' => $decision->reason->value, 'server_value' => $server[$field] ?? null, 'server_version' => $current],
+                RejectionReason::Validation => ['outcome' => Outcome::Rejected->value, 'reason' => $decision->reason->value, 'server_value' => $server[$field] ?? null, 'server_version' => $current, 'message' => "The base version {$pushed->base} is newer than the field's version {$current}."],
+                default => $this->written($draft, $decision, $field, $pushed->value, $record->values[$field], $writes),
+            };
+        }
+
+        if ($writes !== [] && $refusal = $this->write($user, $groups, $model, $row->forceFill($writes))) {
+            return $draft->refuse(...$refusal);
+        }
+
+        $draft->row = $row;
+
+        return $draft;
+    }
+
+    /** @param  list<string>  $groups */
+    private function create(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModel $model, ?Model $row, bool $existsElsewhere): ChangeDraft
+    {
+        if ($row !== null) {
+            return $draft->refuse(RejectionReason::Validation, 'A record with this id already exists.');
+        }
+
+        if ($existsElsewhere) {
+            return $draft->refuse(RejectionReason::OutOfScope);
+        }
+
+        $change = $draft->change;
+        $new = new $model->class;
+        $policies = $new->syncFields();
+        $record = $this->pushPipes->run($model, new PushRecord($user, $model->class, ChangeOperation::Create, $change->id, null, $this->values($change->fields, $policies)));
+
+        if ($record instanceof PushRefusal) {
+            return $draft->refuse($record->reason, $record->message);
+        }
+
+        $writes = [];
+
+        foreach (array_diff_key($change->fields, $draft->storedFields) as $field => $pushed) {
+            $draft->fields[$field] = isset($policies[$field])
+                ? $this->written($draft, FieldMerge::create($policies[$field]), $field, $pushed->value, $record->values[$field], $writes)
+                : self::notSynced($field, $model);
+        }
+
+        // A change in which every field is rejected writes nothing.
+        if (count(array_filter($draft->fields, fn (array $result) => $result['outcome'] !== Outcome::Rejected->value)) === 0) {
+            return $draft;
+        }
+
+        if ($refusal = $this->write($user, $groups, $model, $new->forceFill([$new->getKeyName() => $change->id, ...$writes]))) {
+            return $draft->refuse(...$refusal);
+        }
+
+        // An overridden field keeps the server's value, which for a new row is its column default.
+        $draft->row = $draft->stamp === [] ? $new : $new->refresh();
+
+        return $draft;
+    }
+
+    /**
+     * The result of a field that the merge did not refuse. An applied or merged value is
+     * written, as the pipes left it. A value that a pipe changed, and a field whose policy keeps
+     * the server's value, is overridden, and it takes the record's new version all the same.
+     *
+     * @param  array<string, mixed>  $writes
+     * @return array<string, mixed>
+     */
+    private function written(ChangeDraft $draft, FieldDecision $decision, string $field, mixed $pushed, mixed $piped, array &$writes): array
+    {
+        $outcome = $decision->outcome;
+
+        if ($decision->writes()) {
+            $writes[$field] = $piped;
+            $outcome = $piped === $pushed ? $outcome : Outcome::Overridden;
+        }
+
+        if ($outcome === Outcome::Overridden) {
+            $draft->stamp[] = $field;
+
+            return ['outcome' => $outcome->value, 'version' => null, 'server_value' => null];
+        }
+
+        return ['outcome' => $outcome->value, 'version' => null];
+    }
+
+    /**
+     * Saves the row in a savepoint, then checks that the user can still see it. A write that the
+     * database refuses for its data, or that moves the row out of the user's scope, rolls back
+     * alone and refuses only its record. Any other database error fails the push.
+     *
+     * @param  list<string>  $groups
+     * @return array{RejectionReason, string}|null The record's refusal, null when the write stands.
+     */
+    private function write(Authenticatable $user, array $groups, SyncModel $model, Model $row): ?array
+    {
+        try {
+            DB::transaction(function () use ($user, $groups, $model, $row) {
+                $row->save();
+
+                if (! $this->visible($user, $groups, $model)->whereKey($row->getKey())->exists()) {
+                    throw new WriteLeavesScope;
+                }
+            });
+        } catch (WriteLeavesScope) {
+            return [RejectionReason::OutOfScope, 'The change would move the record out of your sync groups.'];
+        } catch (QueryException $e) {
+            $state = (string) $e->getCode();
+
+            if (! str_starts_with($state, '22') && ! str_starts_with($state, '23')) {
+                throw $e;
+            }
+
+            return [RejectionReason::Validation, "The database refused the record (SQLSTATE {$state})."];
+        }
+
+        return null;
+    }
+
+    /**
+     * Gives each overridden field its record's version from this transaction, or logs a new
+     * change for a record that wrote no column, then fills every version from the field
+     * versions as they stand under the sync lock.
+     *
+     * @param  list<ChangeDraft>  $drafts
+     */
+    private function version(array $drafts): void
+    {
+        $own = $this->store->ownVersions();
+        $written = [];
+
+        foreach ($drafts as $draft) {
+            if ($draft->row === null) {
+                continue;
+            }
+
+            $table = $draft->change->table;
+            $id = $draft->change->id;
+            $written[$table][] = $id;
+
+            if ($draft->stamp === []) {
+                continue;
+            }
+
+            if (isset($own[$table][$id])) {
+                $this->store->stampFields($table, $id, $draft->stamp, $own[$table][$id]);
+            } else {
+                $this->store->logFields($table, $id, OfflineSync::driver()->rowGroups(SyncedTable::of($draft->row), $id), $draft->stamp);
+            }
+        }
+
+        $versions = [];
+
+        foreach ($written as $table => $ids) {
+            $versions[$table] = $this->pullStore->fieldVersions($table, $ids);
+        }
+
+        foreach ($drafts as $draft) {
+            if ($draft->row === null) {
+                continue;
+            }
+
+            $server = $draft->row->attributesToArray();
+
+            foreach ($draft->fields as $field => $result) {
+                if (isset($draft->storedFields[$field]) || ! array_key_exists('version', $result)) {
+                    continue;
+                }
+
+                $draft->fields[$field]['version'] = $versions[$draft->change->table][$draft->change->id][$field] ?? 0;
+
+                if ($result['outcome'] === Outcome::Overridden->value) {
+                    $draft->fields[$field]['server_value'] = $server[$field] ?? null;
+                }
+            }
+        }
+    }
+
+    /**
+     * The pushed value of each synced field, for the pipes.
+     *
+     * @param  array<string, PushedField>  $fields
+     * @param  array<string, FieldPolicy>  $policies
+     * @return array<string, mixed>
+     */
+    private function values(array $fields, array $policies): array
+    {
+        return array_map(fn (PushedField $field) => $field->value, array_intersect_key($fields, $policies));
+    }
+
+    /** @return array<string, mixed> */
+    private static function notSynced(string $field, SyncModel $model): array
+    {
+        return ['outcome' => Outcome::Rejected->value, 'reason' => RejectionReason::Validation->value, 'message' => "{$field} is not a synced field of {$model->table()}."];
+    }
+}
