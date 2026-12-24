@@ -15,6 +15,7 @@ categories = ["web-programming", "database"]
 laravel-rust = { version = "=0.5.0", default-features = false, features = ["database-postgres"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

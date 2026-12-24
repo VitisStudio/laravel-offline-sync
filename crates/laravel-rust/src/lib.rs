@@ -15,6 +15,7 @@ pub mod merge;
 pub mod pipes;
 mod provider;
 mod pull;
+mod push;
 mod routes;
 pub mod soft_delete;
 
@@ -28,8 +29,10 @@ pub use log::{
     trigger_state,
 };
 pub use pipes::pull::PullPipe;
+pub use pipes::push::{PushPipe, PushRecord, PushRefusal, PushValues, PushVerdict};
 pub use provider::OfflineSyncServiceProvider;
 pub use pull::{PullQuery, pull};
+pub use push::{PushQuery, push};
 pub use routes::routes;
 pub use soft_delete::SoftDeletes;
 

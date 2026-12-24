@@ -2,6 +2,7 @@ use laravel::routing::Router;
 
 use crate::groups::SyncGroupResolver;
 use crate::pull::pull;
+use crate::push::push;
 
 /// The sync routes, for the users that resolver `R` gives groups. Mount them behind the app's
 /// auth middleware, which authenticates `R::User`:
@@ -15,4 +16,5 @@ use crate::pull::pull;
 /// ```
 pub fn routes<R: SyncGroupResolver>(route: &mut Router) {
     route.get("/sync/pull", pull::<R>);
+    route.post("/sync/push", push::<R>);
 }

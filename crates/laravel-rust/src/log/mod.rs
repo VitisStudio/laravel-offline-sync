@@ -14,10 +14,13 @@ use laravel::str::{Ulid, Uuid};
 use laravel::time::Timestamp;
 
 pub use self::trigger::{TriggerState, trigger_sql, trigger_state};
+pub(crate) use self::trigger::{identifier, literal};
 use crate::enums::{FieldPolicy, LoadStrategy};
 use crate::groups::{GroupKind, SyncGroup};
 use crate::pipes::pull::{self, ErasedPullPipe, PullPipe};
+use crate::pipes::push::{self as push_pipes, ErasedPushPipe, PushPipe};
 use crate::pull::Loader;
+use crate::push::model::PushModel;
 
 /// Makes a model synced, as the PHP package's `Syncable` trait, `$sync`, `$syncGroups` and
 /// `#[SyncLoad]` do. `make:sync-fields` compiles the declaration into the table's trigger.
@@ -42,7 +45,10 @@ pub trait Synced: Model<Key: TextKey> + serde::Serialize {
     const LOAD: LoadStrategy = LoadStrategy::Instant;
 }
 
-/// A key the protocol can send as a string id. A ULID is the usual choice.
+/// A key the protocol can send as a string id. A ULID is the usual choice. A `Ulid` or `Uuid` key
+/// writes its ids in lowercase, so a push refuses an id in another spelling, such as an uppercase
+/// ULID, with `validation`: it would otherwise reach the log as the client spelled it and the
+/// client's next pull as the key writes it, as two records.
 pub trait TextKey: sealed::Sealed {}
 
 impl TextKey for String {}
@@ -126,19 +132,23 @@ impl SyncedTable {
     }
 }
 
-/// The app's synced models, which the pull and the commands work on. Add each one in a provider or
+/// The app's synced models, which the pull, the push and the commands work on. Add each one in a provider or
 /// `with_services`: `app.sync_models().add::<Pile>()`.
 #[derive(Default)]
 pub struct SyncModels {
     models: Vec<SyncModel>,
 }
 
-/// One synced model: what its trigger compiles from, and how a pull loads its rows.
+/// One synced model: what its trigger compiles from, how a pull loads its rows, and how a push
+/// writes them.
 pub(crate) struct SyncModel {
     pub(crate) table: SyncedTable,
     pub(crate) load: Loader,
     /// The model's pull pipes, a `Vec<ErasedPullPipe<M>>` for the `M` that `load` reads.
     pub(crate) pull_pipes: Box<dyn Any + Send + Sync>,
+    pub(crate) push: Box<dyn PushModel>,
+    /// The model's push pipes, a `Vec<ErasedPushPipe<M>>` for the `M` that `push` writes.
+    pub(crate) push_pipes: Box<dyn Any + Send + Sync>,
 }
 
 impl SyncModels {
@@ -147,6 +157,8 @@ impl SyncModels {
             table: SyncedTable::of::<M>(),
             load: crate::pull::load::<M>,
             pull_pipes: Box::new(Vec::<ErasedPullPipe<M>>::new()),
+            push: crate::push::model::erase::<M>(),
+            push_pipes: Box::new(Vec::<ErasedPushPipe<M>>::new()),
         });
 
         self
@@ -170,6 +182,28 @@ impl SyncModels {
                 )
             });
         pipes.push(pull::erase::<M, P>());
+
+        self
+    }
+
+    /// Runs pipe `P` over each pushed record of `M`, after the pipes added before it. A model with
+    /// no push pipe refuses every write.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `M` was not added first.
+    pub fn push_pipe<M: Synced, P: PushPipe<M>>(&mut self) -> &mut Self {
+        let pipes = self
+            .models
+            .iter_mut()
+            .find_map(|model| model.push_pipes.downcast_mut::<Vec<ErasedPushPipe<M>>>())
+            .unwrap_or_else(|| {
+                panic!(
+                    "add {} with sync_models().add() before its push pipes",
+                    M::META.name
+                )
+            });
+        pipes.push(push_pipes::erase::<M, P>());
 
         self
     }
