@@ -15,8 +15,9 @@ use laravel::str::Ulid;
 use laravel::time::Timestamp;
 use laravel::{Application, db::AssertSqlSafe};
 use laravel_offline_sync::{
-    FieldPolicy, OfflineSyncServiceProvider, PullPipe, RegistersSyncModels as _, SYNC_TABLES_SQL,
-    SyncField, SyncGroup, SyncGroupResolver, SyncModels, Synced,
+    FieldPolicy, OfflineSyncServiceProvider, PullPipe, PushPipe, PushRecord, PushVerdict,
+    RegistersSyncCommands as _, RegistersSyncModels as _, SYNC_TABLES_SQL, SyncCommands, SyncField,
+    SyncGroup, SyncGroupResolver, SyncModels, Synced,
 };
 use serde_json::Value;
 
@@ -188,7 +189,12 @@ fn fixture_models(models: &mut SyncModels) {
         .pull_pipe::<Pile, HiddenFromTwo>();
 }
 
-fn configure(database_url: String, base_path: &str, models: fn(&mut SyncModels)) -> Application {
+fn configure(
+    database_url: String,
+    base_path: &str,
+    models: fn(&mut SyncModels),
+    commands: fn(&mut SyncCommands),
+) -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -200,6 +206,7 @@ fn configure(database_url: String, base_path: &str, models: fn(&mut SyncModels))
         })
         .with_services(move |app| {
             models(app.sync_models());
+            commands(app.sync_commands());
             app.discover(env!("CARGO_CRATE_NAME"));
         })
         .with_routing(|routing, _| {
@@ -220,8 +227,17 @@ pub async fn app(name: &str) -> (Application, tempfile_dir::Dir) {
 
 /// [`app`] with other synced models.
 pub async fn app_with(name: &str, models: fn(&mut SyncModels)) -> (Application, tempfile_dir::Dir) {
+    app_with_commands(name, models, |_| {}).await
+}
+
+/// [`app_with`] with commands.
+pub async fn app_with_commands(
+    name: &str,
+    models: fn(&mut SyncModels),
+    commands: fn(&mut SyncCommands),
+) -> (Application, tempfile_dir::Dir) {
     let database = format!("offline_sync_{name}");
-    let server = configure(database_url("postgres"), ".", models);
+    let server = configure(database_url("postgres"), ".", models, commands);
     server
         .scope(async || -> laravel::Result<()> {
             db::default_connection()?
@@ -241,7 +257,10 @@ pub async fn app_with(name: &str, models: fn(&mut SyncModels)) -> (Application, 
 
     let dir = tempfile_dir::Dir::new(name);
 
-    (configure(database_url(&database), dir.path(), models), dir)
+    (
+        configure(database_url(&database), dir.path(), models, commands),
+        dir,
+    )
 }
 
 /// The sync tables and the fixture tables, without their triggers.
@@ -304,4 +323,100 @@ pub mod tempfile_dir {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+}
+
+/// The conformance suite's `piles`, with the fields the command and group tests use.
+#[model(table = "piles")]
+pub struct NotedPile {
+    pub id: String,
+    pub company_id: i64,
+    pub project_id: i64,
+    pub notes: Option<String>,
+    pub deleted_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl Synced for NotedPile {
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(NotedPile::company_id, FieldPolicy::LastWriterWins),
+        SyncField::new(NotedPile::project_id, FieldPolicy::LastWriterWins),
+        SyncField::new(NotedPile::notes, FieldPolicy::LastWriterWins),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::column("company", NotedPile::company_id),
+        SyncGroup::column("project", NotedPile::project_id),
+    ];
+    const DELETED_AT: Column<Self, Option<Timestamp>> = NotedPile::deleted_at;
+}
+
+/// Passes every write that the user's groups allow.
+#[singleton]
+pub struct AllowPush;
+
+impl<M: Synced> PushPipe<M> for AllowPush {
+    type User = User;
+
+    async fn push(&self, _: &User, _: &mut PushRecord<M>) -> laravel::Result<PushVerdict> {
+        Ok(PushVerdict::Pass)
+    }
+}
+
+pub fn noted_piles(models: &mut SyncModels) {
+    models
+        .add::<NotedPile>()
+        .push_pipe::<NotedPile, AllowPush>();
+}
+
+/// The sync tables, `piles` with its trigger, and `test_users`.
+pub async fn install_noted_piles() -> laravel::Result<()> {
+    db::default_connection()?
+        .query(SYNC_TABLES_SQL)
+        .unprepared()
+        .await?;
+    db::default_connection()?
+        .query(
+            "CREATE TABLE piles (
+                id text PRIMARY KEY,
+                company_id bigint NOT NULL,
+                project_id bigint NOT NULL,
+                notes text,
+                deleted_at timestamp(0),
+                created_at timestamp(0),
+                updated_at timestamp(0)
+            );
+            CREATE TABLE test_users (id bigint PRIMARY KEY, groups text NOT NULL);",
+        )
+        .unprepared()
+        .await?;
+
+    run(laravel_offline_sync::trigger_sql(
+        &laravel_offline_sync::SyncedTable::of::<NotedPile>(),
+    ))
+    .await
+}
+
+/// A pile in company 1 and this project, written through its model so its trigger logs it.
+pub async fn noted_pile(project_id: i64, notes: &str) -> laravel::Result<NotedPile> {
+    laravel::model::create!(NotedPile {
+        id: laravel::str::ulid().to_string().to_uppercase(),
+        company_id: 1,
+        project_id,
+        notes: Some(notes.to_owned())
+    })
+    .await
+}
+
+/// The JSON of a pull from `cursor`.
+pub async fn pull_json(app: &Application, user: i64, cursor: i64) -> Value {
+    use laravel::testing::MakesHttpRequests as _;
+
+    let response = app
+        .get(format!("/sync/pull?cursor={cursor}&schema=1"))
+        .header("accept", "application/json")
+        .token(user.to_string())
+        .await;
+    response.assert_status(200);
+
+    response.json()
 }
