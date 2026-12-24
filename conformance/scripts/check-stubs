@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Runs the scenarios against stubs/server.php twice and checks both outcomes:
+# the protocol's empty pull example must pass, and a pull with a separate list of created rows must fail.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+PORT="${STUB_PORT:-8765}"
+export SYNC_BASE_URL="http://127.0.0.1:${PORT}"
+export XDEBUG_MODE=off
+
+run() {
+	STUB_PULL_EXAMPLE="$1" php -S "127.0.0.1:${PORT}" stubs/server.php >/dev/null 2>&1 &
+	local server=$!
+	for _ in $(seq 50); do
+		curl -s -o /dev/null "$SYNC_BASE_URL" && break
+		sleep 0.1
+	done
+	vendor/bin/pest --testsuite=scenarios --colors=never
+	local status=$?
+	kill "$server"
+	wait "$server" 2>/dev/null
+	return "$status"
+}
+
+failures=0
+
+echo "== Stub serving pull-response.no-changes: the smoke scenario must pass"
+if run pull-response.no-changes; then
+	echo "ok: passed"
+else
+	echo "FAIL: the smoke scenario failed against a conforming stub"
+	failures=1
+fi
+
+echo
+echo "== Stub serving pull-response.invalid-created-list: the smoke scenario must fail"
+output=$(run pull-response.invalid-created-list)
+status=$?
+echo "$output"
+if [ "$status" -ne 0 ] && grep -q 'Additional object properties are not allowed: created' <<<"$output"; then
+	echo "ok: failed on the schema check"
+else
+	echo "FAIL: the smoke scenario did not fail on the created list"
+	failures=1
+fi
+
+exit "$failures"
