@@ -75,6 +75,8 @@ CREATE TABLE sync_user_groups (
 );
 
 CREATE INDEX sync_user_groups_current_idx ON sync_user_groups (group_key) WHERE left_version IS NULL;
+CREATE INDEX sync_user_groups_joined_idx ON sync_user_groups (joined_version);
+CREATE INDEX sync_user_groups_left_idx ON sync_user_groups (left_version);
 
 -- One row for each prune that deleted changes, with the highest version it deleted. The log holds
 -- every change above the highest pruned_through, so only a cursor below it resets.
@@ -86,6 +88,9 @@ CREATE TABLE sync_prunes (
 -- Appends one change to the version log and gives each field in p_fields the change's version.
 -- A synced table's trigger calls it at commit. The lock comes before nextval, so versions are
 -- handed out in commit order. A null group is dropped, and a repeated one is kept once.
+-- The notify reaches listeners only once the transaction commits, never on a rollback. Its payload
+-- is the transaction id, so Postgres folds a transaction's notifies into one; a listener reads the
+-- versions and groups from sync_changes.
 CREATE OR REPLACE FUNCTION sync_log_change(p_table text, p_record_id text, p_op text, p_groups text[], p_fields text[])
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
@@ -108,6 +113,8 @@ BEGIN
 	INSERT INTO sync_field_versions (table_name, record_id, field, version)
 	SELECT p_table, p_record_id, f, v_version FROM unnest(p_fields) AS f
 	ON CONFLICT (table_name, record_id, field) DO UPDATE SET version = excluded.version;
+
+	PERFORM pg_notify('offline_sync', pg_current_xact_id()::text);
 END
 $$;
 
@@ -136,6 +143,19 @@ BEGIN
 	);
 END
 $$;
+
+-- A change to a user's groups wakes the listeners too, as sync_log_change does, so it nudges that user.
+CREATE OR REPLACE FUNCTION sync_user_groups_notify()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	PERFORM pg_notify('offline_sync', pg_current_xact_id()::text);
+
+	RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER sync_user_groups_notify AFTER INSERT OR UPDATE ON sync_user_groups
+FOR EACH STATEMENT EXECUTE FUNCTION sync_user_groups_notify();
 
 -- TRUNCATE fires no row trigger, so it would skip the log. A synced table refuses it.
 CREATE OR REPLACE FUNCTION sync_refuse_truncate()

@@ -350,6 +350,8 @@ After a change commits, the server finds the users whose current groups overlap 
 
 A device that receives the event runs a normal pull.
 
+In the Postgres DDL, `sync_log_change` and a trigger on `sync_user_groups` call `pg_notify('offline_sync', ...)`, so every commit that logs a change or changes a user's groups wakes a server's listener, whatever made the write. The payload is the transaction id, so a transaction notifies once, and a listener reads the versions and groups from the tables. A rolled-back transaction notifies no one.
+
 ## The cursor never skips a change
 
 A database sequence gives out numbers before a transaction commits. When a write takes version 101 and commits after a pull has already seen version 102, a cursor at 102 skips version 101. Two rules prevent the skip.

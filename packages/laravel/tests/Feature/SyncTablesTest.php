@@ -85,7 +85,7 @@ it('creates the sync tables exactly as protocol/sql/sync_tables.sql does', funct
     $actual = syncTableShape('public');
 
     expect($expected['tables'])->toHaveCount(6)
-        ->and($expected['functions'])->toHaveCount(4)
+        ->and($expected['functions'])->toHaveCount(5)
         ->and($actual)->toEqual($expected);
 });
 
