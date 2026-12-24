@@ -197,9 +197,9 @@ jobs:
           cargo package --list --locked | tee "$RUNNER_TEMP/package.txt"
           grep -qx 'sql/sync_tables.sql' "$RUNNER_TEMP/package.txt"
 
-  # The conformance suite's pull scenarios against the Rust test build, over HTTP only. Push,
-  # commands, bootstrap and load come in later Rust pull requests, so their scenarios stay out
-  # until then.
+  # The conformance suite's pull and push scenarios against the Rust test build, over HTTP only.
+  # Commands, bootstrap, load and prune come in later Rust pull requests, so their scenarios stay
+  # out until then.
   rust-conformance:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -258,11 +258,11 @@ jobs:
           cat "$RUNNER_TEMP/serve.log"
           exit 1
 
-      - name: Run the pull scenarios
+      - name: Run the pull and push scenarios
         working-directory: conformance
         run: |
           vendor/bin/pest --testsuite=scenarios --colors=never \
-            --filter='serves an empty pull|never skips a write|serves a pull from cursor 0'
+            --filter='serves an empty pull|never skips a write|serves a pull from cursor 0|refuses an offline edit of a reject field|keeps both edits|overrides a write to a server-owned field|refuses an edit to a record that was deleted|refuses a refused edit again|refuses a refused record again|answers a resend after a lost response|refuses a guessed id|reports joined and left groups|settles two overlapping pushes'
 
       - name: Show the server log
         if: failure()
