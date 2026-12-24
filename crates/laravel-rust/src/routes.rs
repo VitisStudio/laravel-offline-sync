@@ -1,6 +1,8 @@
 use laravel::routing::Router;
 
+use crate::bootstrap::bootstrap;
 use crate::groups::SyncGroupResolver;
+use crate::load::load;
 use crate::pull::pull;
 use crate::push::push;
 
@@ -17,4 +19,6 @@ use crate::push::push;
 pub fn routes<R: SyncGroupResolver>(route: &mut Router) {
     route.get("/sync/pull", pull::<R>);
     route.post("/sync/push", push::<R>);
+    route.get("/sync/bootstrap", bootstrap::<R>);
+    route.post("/sync/load", load::<R>);
 }

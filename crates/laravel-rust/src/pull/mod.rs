@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::rows as commands;
 use crate::config::SyncConfig;
 use crate::groups::{self, SyncGroupResolver};
-use crate::log::{SyncModel, SyncModels, Synced, TriggerState, trigger_state};
+use crate::log::{SyncModel, SyncModels, Synced, SyncedTable, TriggerState, trigger_state};
 use crate::pipes::pull::{BoxFuture, ErasedPullPipe};
 
 /// The largest version a JSON integer holds exactly, 2^53 - 1.
@@ -106,7 +106,7 @@ pub async fn pull<R: SyncGroupResolver>(
 
 /// A query parameter that holds a version or a schema version, or `None` when it holds anything
 /// else.
-fn query_integer(value: Option<&str>) -> Option<i64> {
+pub(crate) fn query_integer(value: Option<&str>) -> Option<i64> {
     let value = value?;
     let digits = value.len() <= 16 && value.bytes().all(|byte| byte.is_ascii_digit());
 
@@ -164,26 +164,41 @@ async fn rows<U: Send + Sync + 'static>(
             continue;
         };
         let record_versions = versions.get(id);
-        let mut row = Map::new();
-        row.insert("id".into(), Value::String(id.clone()));
-        let mut field_versions = Map::new();
-
-        for (field, _) in &model.table.fields {
-            row.insert(
-                (*field).to_owned(),
-                values.get(*field).cloned().unwrap_or(Value::Null),
-            );
-            if let Some(version) = record_versions.and_then(|versions| versions.get(*field)) {
-                field_versions.insert((*field).to_owned(), json!(version));
-            }
-        }
-
-        row.insert("_field_versions".into(), Value::Object(field_versions));
-        row.insert("_groups".into(), json!(record_groups));
-        upserted.push(Value::Object(row));
+        upserted.push(row(&model.table, id, values, record_groups, |field| {
+            record_versions.and_then(|versions| versions.get(field).copied())
+        }));
     }
 
     Ok(json!({ "upserted": upserted, "deleted": deleted }))
+}
+
+/// A record as the wire sends it: its id, each synced field, the version that last wrote each
+/// field, and its groups.
+pub(crate) fn row(
+    table: &SyncedTable,
+    id: &str,
+    values: &Map<String, Value>,
+    groups: &[String],
+    version: impl Fn(&str) -> Option<i64>,
+) -> Value {
+    let mut row = Map::new();
+    row.insert("id".into(), Value::String(id.to_owned()));
+    let mut field_versions = Map::new();
+
+    for (field, _) in &table.fields {
+        row.insert(
+            (*field).to_owned(),
+            values.get(*field).cloned().unwrap_or(Value::Null),
+        );
+        if let Some(version) = version(field) {
+            field_versions.insert((*field).to_owned(), json!(version));
+        }
+    }
+
+    row.insert("_field_versions".into(), Value::Object(field_versions));
+    row.insert("_groups".into(), json!(groups));
+
+    Value::Object(row)
 }
 
 /// How a pull loads one model's rows: the pipes and the user go in without their types.
@@ -254,6 +269,6 @@ fn respond(
     .into_response()
 }
 
-fn message(status: StatusCode, message: &str) -> Response {
+pub(crate) fn message(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "message": message }))).into_response()
 }
