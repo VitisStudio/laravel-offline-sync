@@ -125,3 +125,55 @@ it('expects an empty 204 from reset', function (HttpResponse $response, bool $pa
 	'204 with no body' => [fn () => new HttpResponse(204), true],
 	'200 with a body' => [fn () => json(200, '{}'), false],
 ]);
+
+it('sends a push with the schema query and checks the response', function () {
+	$fake = fakeServer(json(200, example('push-response.applied')), json(200, example('push-response.invalid-unknown-reason')));
+	$change = ['table' => 'piles', 'id' => '01JFZ8T3M6Q2W9D4H7K1N5R8VB', 'op' => 'update', 'fields' => ['notes' => ['value' => 'Driven', 'base' => 12]]];
+
+	$push = $fake->client->push('token-1', [$change], cursor: 14);
+
+	$request = $fake->received[0]['request'];
+	expect($request->getMethod())->toBe('POST')
+		->and((string) $request->getUri())->toBe('http://server.test/sync/push?schema=1')
+		->and(json_decode((string) $request->getBody(), true))->toBe(['cursor' => 14, 'device' => 'device-1', 'changes' => [$change], 'commands' => []])
+		->and($push->status)->toBe(200)
+		->and(fn () => $fake->client->push('token-1', [$change]))->toThrow(ProtocolViolation::class);
+});
+
+it('refuses to send a push that breaks the protocol', function () {
+	$fake = fakeServer();
+
+	expect(fn () => $fake->client->push('token-1', [['table' => 'piles', 'id' => 'x', 'op' => 'update', 'fields' => ['notes' => ['value' => 1]]]]))
+		->toThrow(ProtocolViolation::class)
+		->and($fake->received)->toBe([]);
+});
+
+it('holds a seed open until the scenario releases it', function () {
+	$fake = fakeServer(
+		json(200, '{"users":{},"version":3}'),
+		new HttpResponse(204),
+		new HttpResponse(204),
+	);
+
+	$held = $fake->client->hold(['users' => []]);
+	$paths = fn () => array_map(fn (array $sent) => $sent['request']->getUri()->getPath(), $fake->received);
+	$beforeRelease = $paths();
+	$seeded = $held->release();
+
+	$seed = json_decode((string) $fake->received[0]['request']->getBody(), true);
+	$hold = json_decode((string) $fake->received[1]['request']->getBody(), true);
+	expect($beforeRelease)->toBe(['/_sync-test/seed', '/_sync-test/await'])
+		->and($paths())->toBe(['/_sync-test/seed', '/_sync-test/await', '/_sync-test/release'])
+		->and($seed['hold'])->toMatch('/^[a-z][a-z0-9_]*$/')
+		->and($hold)->toBe(['hold' => $seed['hold']])
+		->and($seeded->version)->toBe(3);
+});
+
+it('sets a seeded user\'s groups', function () {
+	$fake = fakeServer(new HttpResponse(204), json(422, '{"message":"Unknown user."}'));
+
+	$fake->client->setGroups('alice', ['project:2']);
+
+	expect(json_decode((string) $fake->received[0]['request']->getBody(), true))->toBe(['user' => 'alice', 'groups' => ['project:2']])
+		->and(fn () => $fake->client->setGroups('bob', ['project:2']))->toThrow(ProtocolViolation::class);
+});

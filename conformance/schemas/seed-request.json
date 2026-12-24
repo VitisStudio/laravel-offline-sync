@@ -54,6 +54,9 @@
 				],
 				"additionalProperties": false
 			}
+		},
+		"hold": {
+			"$ref": "hold-request.json#/$defs/holdKey"
 		}
 	},
 	"required": [
