@@ -1,6 +1,6 @@
 # laravel-offline-sync
 
-The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, and prunes the log.
+The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, and nudges devices when their groups change.
 
 Version 1 supports Postgres 16 only.
 
@@ -67,6 +67,47 @@ class PilePhoto extends Model
 
 Both run the pull pipes and hold no soft-deleted rows. They read rows in chunks of 1,000 by key, so memory stays flat however many rows match.
 
+## Nudges
+
+After a commit that changes a user's groups or a row in them, `sync:nudge` broadcasts `SyncChanged` to that user's private channel, `offline-sync.user.{id}`, within tens of milliseconds of the commit. The payload is `{"cursor": 15, "groups": ["project:12"]}`: no row data, only the changed groups that the user holds, joined or left. A device that receives it runs a normal pull.
+
+Postgres starts the nudge, so every write path nudges, raw SQL and `psql` included. The sync triggers call `pg_notify('offline_sync', ...)` at commit, and Postgres delivers the notify only after the transaction commits, never on a rollback. `sync:nudge` LISTENs on a connection of its own, reads the changes after the last version it handled from `sync_changes` and `sync_user_groups`, and sends one broadcast for each set of users with the same cursor and groups.
+
+Set up broadcasting in the app with Laravel Reverb, or any Pusher-compatible broadcaster:
+
+```sh
+php artisan install:broadcasting
+```
+
+Authorize channels through the app's sync middleware, such as `->withBroadcasting(__DIR__.'/../routes/channels.php', ['middleware' => ['auth:sanctum']])` in `bootstrap/app.php`. The package registers `offline-sync.user.{id}` itself and lets only the user whose auth identifier is `{id}` subscribe. A device listens with Echo:
+
+```js
+Echo.private(`offline-sync.user.${userId}`).listen('.SyncChanged', () => sync());
+```
+
+The same `SyncChanged` also fires as a server event, with `userIds`, `cursor` and `groups`, so the app can send push notifications to devices with the app closed. A failed broadcast is reported, and the listeners still run.
+
+```php
+Event::listen(SyncChanged::class, fn (SyncChanged $nudge) => ...);
+```
+
+### Running `sync:nudge`
+
+Run one `sync:nudge` process per app under a process supervisor, as you would a queue worker or `reverb:start`:
+
+```ini
+[program:sync-nudge]
+command=php /var/www/app/artisan sync:nudge
+autostart=true
+autorestart=true
+stopsignal=TERM
+stopwaitsecs=10
+```
+
+It stops on SIGTERM or SIGINT within a second. When it loses the database it reports the error, reconnects every second, and then nudges for every change since the last version it handled, so the notifies missed while it was down are not lost. LISTEN needs a session of its own, so point the database connection at Postgres or a session-mode pooler, not a transaction-mode PgBouncer.
+
+When `sync:nudge` is not running, nothing breaks. Devices still sync after a local save, when the connection comes back and when the app returns to the foreground. Only the nudge is lost: a process that starts fresh begins from the newest version and does not replay the changes made while it was stopped.
+
 ## Log retention
 
 `sync:prune`, which the package schedules daily, deletes `sync_changes` rows older than `retention_days` (30 by default) and records the highest version it deleted in `sync_prunes`. A pull whose cursor is below that version gets `reset: true`. Run the scheduler, `php artisan schedule:work` or a cron entry for `schedule:run`, for the prune to happen.
@@ -81,7 +122,7 @@ Postgres writes the log, so every write to a synced table reaches `sync_changes`
 
 ## Database drivers
 
-Everything database-specific about the log sits behind `VitisStudio\OfflineSync\Drivers\SyncDriver`, chosen by the connection's driver name through `OfflineSync::driver()`. `PostgresDriver` is the only driver. A driver owns the shared install SQL, each table's trigger DDL and its state, a stored row's groups, the groups column type and its overlap condition, and the version-ordered transaction. The app's writes never call the driver, so the driver alone decides when a change gets its version.
+Everything database-specific about the log sits behind `VitisStudio\OfflineSync\Drivers\SyncDriver`, chosen by the connection's driver name through `OfflineSync::driver()`. `PostgresDriver` is the only driver. A driver owns the shared install SQL, each table's trigger DDL and its state, a stored row's groups, the groups column type and its overlap condition, the version-ordered transaction, and the change feed that wakes `sync:nudge`. The app's writes never call the driver, so the driver alone decides when a change gets its version.
 
 ## Tests
 
