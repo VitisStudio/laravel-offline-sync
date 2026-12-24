@@ -22,8 +22,31 @@ pub fn own_group(user_id: &str) -> String {
     format!("{RESERVED}user:{user_id}")
 }
 
+/// Records the user's groups as resolver `R` now returns them, so the user's next pull reports the
+/// groups joined and left. Call it when the app changes a user's access. Inside a transaction it
+/// waits for the commit, through [`laravel::db::after_commit`]: the resolver then sees the
+/// committed access, and the sync lock is never held while the app's transaction goes on to lock
+/// more rows. Outside one it records the groups right away.
+///
+/// # Errors
+///
+/// Fails when the resolver or the write fails, right away outside a transaction, or from the
+/// commit as an [`AfterCommitError`](laravel::db::AfterCommitError).
+pub async fn groups_changed<R: SyncGroupResolver>(user: &R::User) -> laravel::Result<()> {
+    let user = user.clone();
+
+    laravel::db::after_commit(move || async move {
+        let resolver = laravel::resolve::<R>().await?;
+        let user_id = user_id(&user)?;
+        refresh(&*resolver, &user, &user_id).await?;
+
+        Ok(())
+    })
+    .await
+}
+
 /// The app's answer to which sync groups a user may see. The container resolves it for each
-/// pull, so register it as a service, such as with `#[singleton]`.
+/// pull, push and [`groups_changed`], so register it as a service, such as with `#[singleton]`.
 pub trait SyncGroupResolver: Send + Sync + 'static {
     /// The user of the routes' auth middleware.
     type User: Authenticatable;

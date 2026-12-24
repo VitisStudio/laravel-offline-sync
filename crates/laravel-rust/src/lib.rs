@@ -25,7 +25,7 @@ pub use config::SyncConfig;
 pub use enums::{
     ChangeOperation, CommandStatus, FieldPolicy, LoadStrategy, Outcome, RejectionReason,
 };
-pub use groups::{SyncGroup, SyncGroupResolver};
+pub use groups::{SyncGroup, SyncGroupResolver, groups_changed};
 pub use log::{
     RegistersSyncModels, SyncField, SyncModels, Synced, SyncedTable, TriggerState, trigger_sql,
     trigger_state,
