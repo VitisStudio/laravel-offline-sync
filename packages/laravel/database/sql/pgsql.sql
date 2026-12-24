@@ -129,7 +129,8 @@ BEGIN
 
 	INSERT INTO sync_record_groups (table_name, record_id, groups)
 	VALUES (p_table, p_record_id, v_groups)
-	ON CONFLICT (table_name, record_id) DO UPDATE SET groups = excluded.groups;
+	ON CONFLICT (table_name, record_id) DO UPDATE SET groups = excluded.groups
+	WHERE sync_record_groups.groups IS DISTINCT FROM excluded.groups;
 
 	PERFORM pg_notify('offline_sync', pg_current_xact_id()::text);
 END
