@@ -1,0 +1,18 @@
+use laravel::routing::Router;
+
+use crate::groups::SyncGroupResolver;
+use crate::pull::pull;
+
+/// The sync routes, for the users that resolver `R` gives groups. Mount them behind the app's
+/// auth middleware, which authenticates `R::User`:
+///
+/// ```ignore
+/// routing.routes(|route| {
+///     route
+///         .middleware(Authenticate::via::<ApiTokens>())
+///         .group(laravel_offline_sync::routes::<UserGroups>);
+/// });
+/// ```
+pub fn routes<R: SyncGroupResolver>(route: &mut Router) {
+    route.get("/sync/pull", pull::<R>);
+}

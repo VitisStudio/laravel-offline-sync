@@ -1,8 +1,40 @@
-//! The sync groups a synced model's rows belong to.
+//! The sync groups a synced model's rows belong to, and the groups each user may see.
 
+mod user_groups;
+
+use std::future::Future;
 use std::marker::PhantomData;
 
+use laravel::auth::Authenticatable;
 use laravel::model::Column;
+
+pub(crate) use self::user_groups::{refresh, user_id};
+
+/// The reserved group that every user holds and that holds the rows of public models.
+pub const PUBLIC: &str = "public";
+
+/// The prefix of the groups that only the server hands out, such as a user's own group.
+pub const RESERVED: &str = "_";
+
+/// The reserved group of one user, which holds that user's `sync_commands` rows.
+#[must_use]
+pub fn own_group(user_id: &str) -> String {
+    format!("{RESERVED}user:{user_id}")
+}
+
+/// The app's answer to which sync groups a user may see. The container resolves it for each
+/// pull, so register it as a service, such as with `#[singleton]`.
+pub trait SyncGroupResolver: Send + Sync + 'static {
+    /// The user of the routes' auth middleware.
+    type User: Authenticatable;
+
+    /// Group keys such as `company:7` or `project:12`, each non-empty with no comma and no
+    /// whitespace. The server adds the reserved group `public` itself.
+    fn groups_for(
+        &self,
+        user: &Self::User,
+    ) -> impl Future<Output = laravel::Result<Vec<String>>> + Send;
+}
 
 /// One sync group of a model `M`, in the three forms the PHP package's `$syncGroups` takes. The
 /// table's trigger computes every group from the row, so a write logs its groups however it is
