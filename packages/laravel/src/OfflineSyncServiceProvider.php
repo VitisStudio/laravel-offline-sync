@@ -3,6 +3,7 @@
 namespace VitisStudio\OfflineSync;
 
 use Illuminate\Support\ServiceProvider;
+use VitisStudio\OfflineSync\Console\InstallCommand;
 
 class OfflineSyncServiceProvider extends ServiceProvider
 {
@@ -19,6 +20,8 @@ class OfflineSyncServiceProvider extends ServiceProvider
             $this->publishes([
                 __DIR__.'/../config/offline-sync.php' => config_path('offline-sync.php'),
             ], 'offline-sync-config');
+
+            $this->commands([InstallCommand::class]);
         }
     }
 }
