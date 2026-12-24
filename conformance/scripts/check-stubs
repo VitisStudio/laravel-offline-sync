@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
-# Runs the scenarios against stubs/server.php twice and checks both outcomes:
-# the protocol's empty pull example must pass, and a pull with a separate list of created rows must fail.
+# Runs the scenarios against stubs/server.php and checks that the stub passes only the smoke scenario:
+# the protocol's empty pull example must pass it, a pull with a separate list of created rows must fail it,
+# and every other scenario that is not skipped must fail, because the stub does none of what it checks.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 PORT="${STUB_PORT:-8765}"
+SMOKE='serves an empty pull to a user with no records'
 export SYNC_BASE_URL="http://127.0.0.1:${PORT}"
 export XDEBUG_MODE=off
 
 run() {
-	STUB_PULL_EXAMPLE="$1" php -S "127.0.0.1:${PORT}" stubs/server.php >/dev/null 2>&1 &
+	local example="$1"
+	shift
+	if curl -s -o /dev/null "$SYNC_BASE_URL"; then
+		echo "FAIL: something already listens on port ${PORT}. Set STUB_PORT to a free port." >&2
+		return 1
+	fi
+	STUB_PULL_EXAMPLE="$example" php -S "127.0.0.1:${PORT}" stubs/server.php >/dev/null 2>&1 &
 	local server=$!
 	for _ in $(seq 50); do
 		curl -s -o /dev/null "$SYNC_BASE_URL" && break
 		sleep 0.1
 	done
-	vendor/bin/pest --testsuite=scenarios --colors=never
+	vendor/bin/pest --testsuite=scenarios --colors=never "$@"
 	local status=$?
 	kill "$server"
 	wait "$server" 2>/dev/null
@@ -25,7 +33,7 @@ run() {
 failures=0
 
 echo "== Stub serving pull-response.no-changes: the smoke scenario must pass"
-if run pull-response.no-changes; then
+if run pull-response.no-changes --filter="$SMOKE"; then
 	echo "ok: passed"
 else
 	echo "FAIL: the smoke scenario failed against a conforming stub"
@@ -34,7 +42,7 @@ fi
 
 echo
 echo "== Stub serving pull-response.invalid-created-list: the smoke scenario must fail"
-output=$(run pull-response.invalid-created-list)
+output=$(run pull-response.invalid-created-list --filter="$SMOKE")
 status=$?
 echo "$output"
 if [ "$status" -ne 0 ] && grep -q 'Additional object properties are not allowed: created' <<<"$output"; then
@@ -43,5 +51,26 @@ else
 	echo "FAIL: the smoke scenario did not fail on the created list"
 	failures=1
 fi
+
+echo
+echo "== Stub serving pull-response.no-changes: every other scenario must fail"
+junit=$(mktemp)
+run pull-response.no-changes --log-junit="$junit" >/dev/null || [ -s "$junit" ] || { echo "FAIL: the run left no report"; exit 1; }
+SMOKE="$SMOKE" php -r '
+	$wrong = 0;
+	foreach (simplexml_load_file($argv[1])->xpath("//testcase") as $case) {
+		$name = (string) $case["name"];
+		$state = match (true) {
+			isset($case->skipped) => "skipped",
+			isset($case->failure) || isset($case->error) => "failed",
+			default => "passed",
+		};
+		$expected = str_contains($name, getenv("SMOKE")) ? "passed" : ($state === "skipped" ? "skipped" : "failed");
+		$wrong += (int) ($state !== $expected);
+		printf("%s %-7s %s\n", $state === $expected ? "ok:  " : "FAIL:", $state, $name);
+	}
+	exit($wrong === 0 ? 0 : 1);
+' "$junit" || failures=1
+rm -f "$junit"
 
 exit "$failures"
