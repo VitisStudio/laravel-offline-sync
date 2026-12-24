@@ -9,8 +9,9 @@ abstract class TestCase extends Orchestra
 {
     use WithWorkbench;
 
-    protected function defineDatabaseMigrations(): void
+    /** Every migrate in a test, RefreshDatabase's included, also creates the fixture tables. */
+    protected function defineEnvironment($app): void
     {
-        $this->loadMigrationsFrom(__DIR__.'/database/migrations');
+        $app->afterResolving('migrator', fn ($migrator) => $migrator->path(__DIR__.'/database/migrations'));
     }
 }
