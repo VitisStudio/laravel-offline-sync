@@ -29,7 +29,7 @@ psql -v ON_ERROR_STOP=1 -1 -f protocol/sql/sync_tables.sql
 
 The root `composer.json` has a Composer `path` repository for `packages/*`, so a `composer require` at the root resolves each package from its folder. The `Split` workflow copies `packages/laravel/` to its read-only repo on each merge to `main`, because Packagist reads `composer.json` from the root of a repo.
 
-Status: in development. `conformance/`, `packages/laravel/`, and `crates/laravel-rust/` do not exist yet.
+Status: in development. `crates/laravel-rust/` does not exist yet.
 
 ## License
 

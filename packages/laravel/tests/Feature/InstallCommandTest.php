@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
+use VitisStudio\OfflineSync\Protocol;
 
 afterEach(fn () => File::delete(config_path('offline-sync.php')));
 
@@ -26,5 +27,5 @@ it('changes nothing when run again', function () {
 });
 
 it('uses the lock key that protocol.md derives from "offsync!"', function () {
-    expect(config('offline-sync.lock_key'))->toBe(unpack('J', 'offsync!')[1]);
+    expect(Protocol::LOCK_KEY)->toBe(unpack('J', 'offsync!')[1]);
 });
