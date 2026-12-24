@@ -166,6 +166,11 @@ final readonly class PostgresDriver implements SyncDriver
         });
     }
 
+    public function groupMembers(SyncedTable $table, array $groups, int $size): ?iterable
+    {
+        return null;
+    }
+
     /** The deferred trigger versions each write as it commits. */
     public function written(): void {}
 

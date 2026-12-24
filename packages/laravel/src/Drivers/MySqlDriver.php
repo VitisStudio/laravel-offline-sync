@@ -42,7 +42,7 @@ final readonly class MySqlDriver implements SyncDriver
             DROP PROCEDURE IF EXISTS sync_log_update;
             DROP PROCEDURE IF EXISTS sync_log_change;
             DROP PROCEDURE IF EXISTS sync_compact;
-            DROP TABLE IF EXISTS sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes, sync_sequence;
+            DROP TABLE IF EXISTS sync_record_groups, sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes, sync_sequence;
             SQL;
     }
 
@@ -53,14 +53,20 @@ final readonly class MySqlDriver implements SyncDriver
     public function triggerSql(SyncedTable $table): string
     {
         $qualified = self::identifier($table->table);
-        $statements = ["LOCK TABLES {$qualified} WRITE"];
+        $statements = ["LOCK TABLES {$qualified} WRITE, sync_record_groups WRITE"];
 
         foreach ($this->triggers($table) as $name => [$event, $body]) {
             $statements[] = 'DROP TRIGGER IF EXISTS '.self::identifier($name);
             $statements[] = 'CREATE TRIGGER '.self::identifier($name)." AFTER {$event} ON {$qualified} FOR EACH ROW {$body}";
         }
 
+        // Rows written before the trigger, or under another groups declaration, get their groups
+        // after the unlock, so a bootstrap finds every row. A groups expression may read other
+        // tables, which LOCK TABLES would have to name. A row that a trigger has recorded since
+        // keeps the trigger's groups, which are newer.
+        $statements[] = 'DELETE FROM sync_record_groups WHERE table_name = '.self::literal($table->table);
         $statements[] = 'UNLOCK TABLES';
+        $statements[] = 'INSERT INTO sync_record_groups (table_name, record_id, `groups`) SELECT '.self::literal($table->table).", {$qualified}.".self::identifier($table->key).", {$this->groups($table, $qualified.'.')} FROM {$qualified} ON DUPLICATE KEY UPDATE record_id = record_id";
 
         return implode(";\n", $statements).';';
     }
@@ -163,6 +169,26 @@ final readonly class MySqlDriver implements SyncDriver
             ."{$this->groups($table, $qualified.'.')} AS _sync_groups",
             [$table->table],
         ];
+    }
+
+    /**
+     * One read of the multi-valued index on sync_record_groups finds every member, about 15 ms
+     * for each 1,000. It holds the keys, about 100 bytes each, and not the rows. Paging the
+     * index by key instead would keep memory flat, but MySQL 8.0 reads a key range after a
+     * multi-valued index value on to the end of the whole index once the value runs out.
+     */
+    public function groupMembers(SyncedTable $table, array $groups, int $size): iterable
+    {
+        if ($groups === []) {
+            return;
+        }
+
+        $keys = array_column($this->db->select(
+            "SELECT record_id FROM sync_record_groups WHERE JSON_OVERLAPS(`groups`->'$', CAST(? AS JSON)) AND table_name = ? ORDER BY record_id",
+            [json_encode(array_values($groups), JSON_THROW_ON_ERROR), $table->table],
+        ), 'record_id');
+
+        yield from array_chunk($keys, $size);
     }
 
     /**

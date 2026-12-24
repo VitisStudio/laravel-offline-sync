@@ -93,6 +93,17 @@ CREATE TABLE sync_user_groups (
 	CHECK (left_version > joined_version)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin;
 
+-- The current groups of each logged record, which the prune never deletes. A bootstrap or a load
+-- finds a group's records through its multi-valued index, so its cost follows the rows it sends,
+-- not the size of the table. sync_log_change keeps it current in the writing transaction.
+CREATE TABLE sync_record_groups (
+	table_name varchar(64) NOT NULL,
+	record_id varchar(255) NOT NULL,
+	`groups` json NOT NULL,
+	PRIMARY KEY (table_name, record_id),
+	KEY sync_record_groups_groups_idx ((CAST(`groups`->'$' AS char(255) ARRAY)))
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin;
+
 -- One row for each prune that deleted changes, with the highest version it deleted. The log holds
 -- every change above the highest pruned_through, so only a cursor below it resets.
 CREATE TABLE sync_prunes (
@@ -145,6 +156,10 @@ BEGIN
 
 	INSERT INTO sync_changes (table_name, record_id, op, `groups`, fields, push_id)
 	VALUES (p_table, p_record_id, p_op, v_groups, v_fields, @offline_sync_push);
+
+	INSERT INTO sync_record_groups (table_name, record_id, `groups`)
+	VALUES (p_table, p_record_id, v_groups)
+	ON DUPLICATE KEY UPDATE `groups` = v_groups;
 END$$
 
 -- Logs an UPDATE of a synced row. Setting deleted_at is the protocol's delete. A row that moves

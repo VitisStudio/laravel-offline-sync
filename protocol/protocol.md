@@ -521,7 +521,7 @@ A server exports its synced tables and commands as one JSON document that matche
 
 The protocol fixes these tables, so every server creates the same ones. [`sql/sync_tables.sql`](sql/sync_tables.sql) holds the Postgres 16 DDL, and [`sql/mysql/sync_tables.sql`](sql/mysql/sync_tables.sql) the MySQL 8.0.17 DDL. Version 1 supports Postgres and MySQL 8.0.17 or later as the server database. MariaDB has no multi-valued index, so it is not supported.
 
-On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable unique `version`, and its groups in a JSON column under a multi-valued index. `sync_mutations` keys its outcome on one hashed column, because a MySQL unique index treats nulls as distinct. A seventh table, `sync_sequence`, holds the counter and is the sync lock. Key columns use `utf8mb4_bin`, so they compare byte for byte, as Postgres `text` does.
+On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable unique `version`, and its groups in a JSON column under a multi-valued index. `sync_mutations` keys its outcome on one hashed column, because a MySQL unique index treats nulls as distinct. Two more tables: `sync_sequence` holds the counter and is the sync lock, and `sync_record_groups` holds each logged record's current groups under a multi-valued index, which `sync_log_change` keeps current and the prune never touches. A bootstrap or a load finds a group's records there instead of filtering the whole table, and installing a table's triggers fills it in for rows written before them. Key columns use `utf8mb4_bin`, so they compare byte for byte, as Postgres `text` does.
 
 | Table | Holds | Key |
 | --- | --- | --- |
