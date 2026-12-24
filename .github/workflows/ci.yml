@@ -51,3 +51,70 @@ jobs:
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
           test "$count" -eq 5 || { echo "expected 5 sync tables, found $count"; exit 1; }
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      laravel: ${{ steps.filter.outputs.laravel }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            laravel:
+              - 'packages/laravel/**'
+              - 'protocol/**'
+              - '.github/workflows/ci.yml'
+
+  laravel:
+    needs: changes
+    if: needs.changes.outputs.laravel == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sync
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: sync
+    defaults:
+      run:
+        working-directory: packages/laravel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      - name: Check code style
+        run: vendor/bin/pint --test
+
+      - name: Run the tests
+        run: vendor/bin/pest
+
+      - name: Run sync:install on an empty database
+        run: |
+          php vendor/bin/testbench db:wipe
+          php vendor/bin/testbench sync:install
+          psql -c '\dt sync_*'
+          count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
+          test "$count" -eq 5 || { echo "expected 5 sync tables, found $count"; exit 1; }
