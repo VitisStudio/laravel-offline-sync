@@ -1,8 +1,10 @@
 <?php
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use VitisStudio\OfflineSync\Tests\ClientTestCase;
 use VitisStudio\OfflineSync\Tests\TestCase;
+use VitisStudio\OfflineSync\Tests\Workbench\User;
 
 pest()->extend(TestCase::class)->in('Feature');
 pest()->extend(ClientTestCase::class)->in('Client');
@@ -32,7 +34,7 @@ function emptyTables(): void
 {
     DB::unprepared(<<<'SQL'
         SET session_replication_role = replica;
-        TRUNCATE piles, installs, test_users, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes RESTART IDENTITY;
+        TRUNCATE piles, installs, pile_photos, test_users, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes RESTART IDENTITY;
         SET session_replication_role = DEFAULT;
         SQL);
 }
@@ -50,4 +52,36 @@ function loggedChanges(): array
 function fieldVersions(string $id): array
 {
     return DB::table('sync_field_versions')->where('record_id', $id)->orderBy('field')->pluck('version', 'field')->all();
+}
+
+/** @param  list<string>  $groups */
+function streamUser(array $groups, string $key = 'alice'): User
+{
+    return User::create(['key' => $key, 'groups' => $groups, 'api_token' => $key]);
+}
+
+/**
+ * The lines of a stream, checked for the line format: row lines, then exactly one end line.
+ *
+ * @return array{rows: list<array{table: string, row: array<string, mixed>}>, end: array{cursor: int, groups: list<string>}}
+ */
+function streamLines(TestResponse $response): array
+{
+    $response->assertOk()->assertHeader('Content-Type', 'application/x-ndjson');
+    $text = $response->streamedContent();
+    expect($text)->toEndWith("\n");
+
+    $lines = array_map(fn (string $line) => json_decode($line, true, flags: JSON_THROW_ON_ERROR), explode("\n", rtrim($text, "\n")));
+    $end = array_pop($lines);
+
+    expect(array_keys($end))->toBe(['cursor', 'groups'])
+        ->and(array_filter($lines, fn (array $line) => array_keys($line) !== ['table', 'row']))->toBe([]);
+
+    return ['rows' => $lines, 'end' => $end];
+}
+
+/** @return list<string> */
+function streamedIds(array $stream, string $table = 'piles'): array
+{
+    return array_values(array_map(fn (array $line) => $line['row']['id'], array_filter($stream['rows'], fn (array $line) => $line['table'] === $table)));
 }

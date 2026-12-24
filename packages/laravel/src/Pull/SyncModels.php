@@ -51,4 +51,9 @@ final class SyncModels
     {
         return $this->byTable[$table];
     }
+
+    public function find(string $table): ?SyncModel
+    {
+        return $this->byTable[$table] ?? null;
+    }
 }

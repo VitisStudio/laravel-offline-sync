@@ -54,6 +54,15 @@ interface SyncDriver
     public function rowGroupsOverlap(SyncedTable $table, array $groups): array;
 
     /**
+     * Select expressions, with their bindings, that read each row of the table with its sync
+     * state in the same statement: `_sync_field_versions`, a JSON object of field to version,
+     * and `_sync_groups`, a JSON array of its groups as its trigger computes them.
+     *
+     * @return array{string, list<string>}
+     */
+    public function rowSyncColumns(SyncedTable $table): array;
+
+    /**
      * Runs the callback in a transaction that writes versions in order with the log, for a
      * write that takes a version without a synced table's trigger, such as a group change.
      *
