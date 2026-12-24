@@ -23,5 +23,5 @@ $tables = [
 $driver = (new ReflectionClass(PostgresDriver::class))->newInstanceWithoutConstructor();
 
 foreach ($tables as $table) {
-    echo "-- {$table->table}\n", $driver->triggerSql($table), "\n";
+    echo "-- {$table->table}\n", $driver->logTriggerSql($table), "\n";
 }

@@ -50,7 +50,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -1 -f protocol/sql/sync_tables.sql
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }
+          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
 
   changes:
     runs-on: ubuntu-latest
@@ -124,7 +124,7 @@ jobs:
           php vendor/bin/testbench sync:install
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }
+          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
 
   rust:
     needs: changes
@@ -179,7 +179,7 @@ jobs:
           DATABASE_URL=postgres://postgres:postgres@localhost:5432/sync_live cargo run --locked --example test_app -- migrate --force
           psql -d sync_live -c '\dt sync_*' -c '\df sync_*'
           count=$(psql -d sync_live -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }
+          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
 
       - name: Write from 10 tasks at once and check the versions
         env:

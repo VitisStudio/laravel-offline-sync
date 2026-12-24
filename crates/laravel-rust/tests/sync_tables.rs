@@ -141,6 +141,7 @@ async fn migrate_creates_the_sync_tables_exactly_as_the_protocol_sql_does() -> l
             "sync_field_versions",
             "sync_mutations",
             "sync_prunes",
+            "sync_record_groups",
             "sync_user_groups",
         ]
     );
