@@ -70,6 +70,7 @@ jobs:
               - '.github/workflows/ci.yml'
             rust:
               - 'crates/laravel-rust/**'
+              - 'packages/laravel/src/Drivers/**'
               - 'protocol/**'
               - '.github/workflows/ci.yml'
 
@@ -178,6 +179,17 @@ jobs:
           psql -d sync_live -c '\dt sync_*' -c '\df sync_*'
           count=$(psql -d sync_live -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
           test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }
+
+      - name: Write from 10 tasks at once and check the versions
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/sync_live
+          DB_MAX_CONNECTIONS: "20"
+        run: |
+          cargo run --locked --example test_app -- sync:check
+          cargo run --locked --example test_app -- sync:write-piles --writers 10 --saves 100
+
+      - name: Check the golden trigger SQL against the PHP generator
+        run: php tests/golden/triggers.php | diff tests/golden/triggers.sql -
 
       - name: Check that the package ships the protocol SQL
         run: |
