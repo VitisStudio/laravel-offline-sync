@@ -72,6 +72,7 @@ jobs:
               - 'crates/laravel-rust/**'
               - 'packages/laravel/src/Drivers/**'
               - 'protocol/**'
+              - 'conformance/**'
               - '.github/workflows/ci.yml'
 
   laravel:
@@ -195,3 +196,74 @@ jobs:
         run: |
           cargo package --list --locked | tee "$RUNNER_TEMP/package.txt"
           grep -qx 'sql/sync_tables.sql' "$RUNNER_TEMP/package.txt"
+
+  # The conformance suite's pull scenarios against the Rust test build, over HTTP only. Push,
+  # commands, bootstrap and load come in later Rust pull requests, so their scenarios stay out
+  # until then.
+  rust-conformance:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sync
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/sync
+      OFFLINE_SYNC_TEST_BUILD: "true"
+      APP_DEBUG: "false"
+      APP_URL: http://127.0.0.1:8000
+      SERVER_PORT: "8000"
+      DB_MAX_CONNECTIONS: "20"
+      XDEBUG_MODE: "off"
+      SYNC_BASE_URL: http://127.0.0.1:8000
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/laravel-rust
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          tools: composer
+          coverage: none
+
+      - name: Install the suite
+        run: composer install --working-dir=conformance --no-interaction --no-progress
+
+      - name: Start the test build
+        working-directory: crates/laravel-rust
+        run: |
+          cargo build --locked --example test_app
+          target/debug/examples/test_app migrate --force
+          nohup target/debug/examples/test_app > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for _ in $(seq 50); do
+            curl -s -o /dev/null -X POST "$SYNC_BASE_URL/_sync-test/reset" && exit 0
+            sleep 0.2
+          done
+          cat "$RUNNER_TEMP/serve.log"
+          exit 1
+
+      - name: Run the pull scenarios
+        working-directory: conformance
+        run: |
+          vendor/bin/pest --testsuite=scenarios --colors=never \
+            --filter='serves an empty pull|never skips a write|serves a pull from cursor 0'
+
+      - name: Show the server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/serve.log"
