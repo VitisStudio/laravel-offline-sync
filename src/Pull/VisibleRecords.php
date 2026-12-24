@@ -37,13 +37,15 @@ final class VisibleRecords
         );
         $visible = [];
 
-        foreach (array_chunk(array_keys($recordGroups), self::CHUNK) as $chunk) {
+        // PHP turns a numeric string key such as "42" into the integer 42, so every id read back
+        // from a key is cast to a string again before it reaches a query or the wire.
+        foreach (array_chunk(array_map('strval', array_keys($recordGroups)), self::CHUNK) as $chunk) {
             foreach ($this->pipes->scope($user, $model, $model->class::query()->whereKey($chunk))->get() as $row) {
                 $visible[(string) $row->getKey()] = $row;
             }
         }
 
-        $versions = $this->store->fieldVersions($table, array_keys($visible));
+        $versions = $this->store->fieldVersions($table, array_map('strval', array_keys($visible)));
         $fields = $model->fields();
         $upserted = $deleted = [];
 
@@ -51,7 +53,7 @@ final class VisibleRecords
             if (isset($visible[$id])) {
                 $upserted[] = self::row($visible[$id], $fields, $versions[$id] ?? [], $recordGroups[$id]);
             } else {
-                $deleted[] = $id;
+                $deleted[] = (string) $id;
             }
         }
 
