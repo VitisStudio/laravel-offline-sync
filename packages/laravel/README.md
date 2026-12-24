@@ -1,6 +1,6 @@
 # laravel-offline-sync
 
-The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, and serves `GET /sync/pull`.
+The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, and prunes the log.
 
 Version 1 supports Postgres 16 only.
 
@@ -11,7 +11,7 @@ composer require vitisstudio/laravel-offline-sync
 php artisan sync:install
 ```
 
-`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the five sync tables that `protocol/sql/sync_tables.sql` defines. Running it again changes nothing. On a connection that is not Postgres, it stops with `UnsupportedDatabase` before it creates anything.
+`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the six sync tables that `protocol/sql/sync_tables.sql` defines. Running it again changes nothing. On a connection that is not Postgres, it stops with `UnsupportedDatabase` before it creates anything.
 
 ### In a client app
 
@@ -52,6 +52,24 @@ php artisan migrate
 ```
 
 The migration adds `deleted_at` when the table lacks it and installs the table's sync trigger, which `protocol/protocol.md` describes under "Triggers write the log at commit". Run `make:sync-fields` again whenever `$sync` or `$syncGroups` changes. It writes a migration only when the trigger is missing or stale, and that migration's `down()` restores the trigger it replaced. The pull and `sync:check` refuse a configured model whose trigger is not current.
+
+## Loading
+
+Each model declares how a client loads it with `#[SyncLoad]`. A model without the attribute loads as `Instant`.
+
+```php
+#[SyncLoad(LoadStrategy::Partial, keys: ['pile_id'])]
+class PilePhoto extends Model
+```
+
+- `GET /sync/bootstrap` streams the rows of every `Instant` model in the user's groups, or in the `groups` the request names, one JSON object per line, and ends with the cursor and the user's groups.
+- `POST /sync/load` streams the rows of a `Lazy` model in full, or of a `Lazy`, `Partial` or `OnRequest` model by one of its declared `keys`.
+
+Both run the pull pipes and hold no soft-deleted rows. They read rows in chunks of 1,000 by key, so memory stays flat however many rows match.
+
+## Log retention
+
+`sync:prune`, which the package schedules daily, deletes `sync_changes` rows older than `retention_days` (30 by default) and records the highest version it deleted in `sync_prunes`. A pull whose cursor is below that version gets `reset: true`. Run the scheduler, `php artisan schedule:work` or a cron entry for `schedule:run`, for the prune to happen.
 
 ## What gets logged
 
