@@ -13,6 +13,10 @@ php artisan sync:install
 
 `sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the five sync tables that `protocol/sql/sync_tables.sql` defines. Running it again changes nothing. On a connection that is not Postgres, it stops with `UnsupportedDatabase` before it creates anything.
 
+### In a client app
+
+A client app that requires this package only for the model declarations (`$sync`, `FieldPolicy`, `ChangeOperation`, `Syncable`) sets `OFFLINE_SYNC_SERVER=false`, or `'server' => false` in `config/offline-sync.php`. The package then adds no `/sync` routes, no migrations and no commands, so `php artisan migrate` works on any database. On a server the switch stays on, its default, and a database other than Postgres still stops the migration with `UnsupportedDatabase`.
+
 ## Synced models
 
 A synced model uses `Syncable` and declares its synced fields and its sync groups.
