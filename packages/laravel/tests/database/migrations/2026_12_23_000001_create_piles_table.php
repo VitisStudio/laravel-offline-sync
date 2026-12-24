@@ -15,6 +15,7 @@ return new class extends Migration
             $table->string('status')->nullable();
             $table->text('notes')->nullable();
             $table->unsignedInteger('hours')->nullable();
+            $table->boolean('approved')->default(false);
             $table->timestamps();
             $table->softDeletes();
         });

@@ -1,0 +1,41 @@
+<?php
+
+namespace VitisStudio\OfflineSync\Tests\Workbench;
+
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\ServiceProvider;
+
+/**
+ * Turns `vendor/bin/testbench serve` into the test build that conformance/README.md describes:
+ * the fixture model, token auth, and the seeding routes. It does nothing unless
+ * OFFLINE_SYNC_TEST_BUILD is true, and it ships in no install, because tests/ is autoload-dev.
+ */
+class TestBuildServiceProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        if (! env('OFFLINE_SYNC_TEST_BUILD')) {
+            return;
+        }
+
+        config([
+            'offline-sync.models' => [ConformancePile::class => []],
+            'offline-sync.resolver' => GroupsFromUser::class,
+            'offline-sync.route.middleware' => ['auth:sync-test'],
+            'auth.guards.sync-test' => ['driver' => 'token', 'provider' => 'sync-test-users', 'hash' => false],
+            'auth.providers.sync-test-users' => ['driver' => 'eloquent', 'model' => User::class],
+        ]);
+    }
+
+    public function boot(): void
+    {
+        if (! env('OFFLINE_SYNC_TEST_BUILD')) {
+            return;
+        }
+
+        $this->loadMigrationsFrom(dirname(__DIR__).'/database/migrations');
+
+        Route::post('_sync-test/reset', [TestBuildController::class, 'reset']);
+        Route::post('_sync-test/seed', [TestBuildController::class, 'seed']);
+    }
+}
