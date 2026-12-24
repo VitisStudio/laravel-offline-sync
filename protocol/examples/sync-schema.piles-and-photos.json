@@ -1,0 +1,30 @@
+{
+	"schema": 1,
+	"tables": {
+		"pile_photos": {
+			"key": "id",
+			"fields": {
+				"pile_id": "last_writer_wins",
+				"caption": "last_writer_wins"
+			},
+			"load": {
+				"strategy": "partial",
+				"keys": ["pile_id"]
+			}
+		},
+		"piles": {
+			"key": "id",
+			"fields": {
+				"status": "last_writer_wins",
+				"notes": "last_writer_wins",
+				"hours": "reject",
+				"approved": "server_owned"
+			},
+			"load": {
+				"strategy": "instant",
+				"keys": []
+			}
+		}
+	},
+	"commands": ["pile.append_note"]
+}

@@ -1,0 +1,75 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/sync-schema.json",
+	"title": "A server's synced tables and commands, for clients",
+	"type": "object",
+	"properties": {
+		"schema": {
+			"type": "integer",
+			"minimum": 0
+		},
+		"tables": {
+			"type": "object",
+			"propertyNames": {
+				"$ref": "common.json#/$defs/tableName"
+			},
+			"additionalProperties": {
+				"type": "object",
+				"properties": {
+					"key": {
+						"$ref": "common.json#/$defs/fieldName"
+					},
+					"fields": {
+						"type": "object",
+						"propertyNames": {
+							"$ref": "common.json#/$defs/fieldName"
+						},
+						"additionalProperties": {
+							"$ref": "common.json#/$defs/FieldPolicy"
+						}
+					},
+					"load": {
+						"type": "object",
+						"properties": {
+							"strategy": {
+								"$ref": "common.json#/$defs/LoadStrategy"
+							},
+							"keys": {
+								"type": "array",
+								"items": {
+									"$ref": "common.json#/$defs/fieldName"
+								},
+								"uniqueItems": true
+							}
+						},
+						"required": [
+							"strategy",
+							"keys"
+						],
+						"additionalProperties": false
+					}
+				},
+				"required": [
+					"key",
+					"fields",
+					"load"
+				],
+				"additionalProperties": false
+			}
+		},
+		"commands": {
+			"type": "array",
+			"items": {
+				"type": "string",
+				"pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+			},
+			"uniqueItems": true
+		}
+	},
+	"required": [
+		"schema",
+		"tables",
+		"commands"
+	],
+	"additionalProperties": false
+}

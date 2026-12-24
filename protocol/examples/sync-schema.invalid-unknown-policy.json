@@ -1,0 +1,16 @@
+{
+	"schema": 1,
+	"tables": {
+		"piles": {
+			"key": "id",
+			"fields": {
+				"status": "first_writer_wins"
+			},
+			"load": {
+				"strategy": "instant",
+				"keys": []
+			}
+		}
+	},
+	"commands": []
+}
