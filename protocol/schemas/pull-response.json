@@ -1,0 +1,90 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/pull-response.json",
+	"title": "GET /sync/pull response body",
+	"type": "object",
+	"properties": {
+		"cursor": {
+			"$ref": "common.json#/$defs/cursor"
+		},
+		"reset": {
+			"type": "boolean"
+		},
+		"groups": {
+			"type": "object",
+			"properties": {
+				"joined": {
+					"$ref": "common.json#/$defs/groupList"
+				},
+				"left": {
+					"$ref": "common.json#/$defs/groupList"
+				}
+			},
+			"required": [
+				"joined",
+				"left"
+			],
+			"additionalProperties": false
+		},
+		"changes": {
+			"type": "object",
+			"propertyNames": {
+				"$ref": "common.json#/$defs/tableName"
+			},
+			"additionalProperties": {
+				"type": "object",
+				"properties": {
+					"upserted": {
+						"type": "array",
+						"items": {
+							"$ref": "common.json#/$defs/row"
+						}
+					},
+					"deleted": {
+						"type": "array",
+						"items": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"uniqueItems": true
+					}
+				},
+				"required": [
+					"upserted",
+					"deleted"
+				],
+				"additionalProperties": false
+			}
+		}
+	},
+	"required": [
+		"cursor",
+		"reset",
+		"groups",
+		"changes"
+	],
+	"additionalProperties": false,
+	"if": {
+		"properties": {
+			"reset": {
+				"const": true
+			}
+		}
+	},
+	"then": {
+		"properties": {
+			"changes": {
+				"maxProperties": 0
+			},
+			"groups": {
+				"properties": {
+					"joined": {
+						"maxItems": 0
+					},
+					"left": {
+						"maxItems": 0
+					}
+				}
+			}
+		}
+	}
+}

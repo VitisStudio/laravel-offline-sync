@@ -1,0 +1,24 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/sync-changed.json",
+	"title": "SyncChanged broadcast payload",
+	"type": "object",
+	"properties": {
+		"cursor": {
+			"$ref": "common.json#/$defs/cursor"
+		},
+		"groups": {
+			"allOf": [
+				{
+					"$ref": "common.json#/$defs/groupList"
+				}
+			],
+			"minItems": 1
+		}
+	},
+	"required": [
+		"cursor",
+		"groups"
+	],
+	"additionalProperties": false
+}

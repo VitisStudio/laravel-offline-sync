@@ -1,0 +1,136 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/common.json",
+	"title": "Shared definitions",
+	"$defs": {
+		"FieldPolicy": {
+			"enum": [
+				"last_writer_wins",
+				"reject",
+				"counter",
+				"server_owned"
+			]
+		},
+		"Outcome": {
+			"enum": [
+				"applied",
+				"merged",
+				"overridden",
+				"rejected"
+			]
+		},
+		"RejectionReason": {
+			"enum": [
+				"business_rule",
+				"validation",
+				"field_conflict",
+				"deleted_on_server",
+				"out_of_scope"
+			]
+		},
+		"ChangeOperation": {
+			"enum": [
+				"create",
+				"update",
+				"delete"
+			]
+		},
+		"CommandStatus": {
+			"enum": [
+				"pending",
+				"done",
+				"refused"
+			]
+		},
+		"LoadStrategy": {
+			"enum": [
+				"instant",
+				"lazy",
+				"partial",
+				"on_request"
+			]
+		},
+		"version": {
+			"type": "integer",
+			"minimum": 0,
+			"maximum": 9007199254740991
+		},
+		"cursor": {
+			"$ref": "#/$defs/version"
+		},
+		"queryInteger": {
+			"type": "string",
+			"pattern": "^(0|[1-9][0-9]{0,15})$"
+		},
+		"groupKey": {
+			"type": "string",
+			"pattern": "^[^,\\s]+$"
+		},
+		"groupList": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/groupKey"
+			},
+			"uniqueItems": true
+		},
+		"tableName": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9_]*$"
+		},
+		"fieldName": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9_]*$"
+		},
+		"recordId": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 255
+		},
+		"message": {
+			"type": "string"
+		},
+		"row": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"$ref": "#/$defs/recordId"
+				},
+				"_field_versions": {
+					"type": "object",
+					"propertyNames": {
+						"$ref": "#/$defs/fieldName"
+					},
+					"additionalProperties": {
+						"$ref": "#/$defs/version"
+					}
+				},
+				"_groups": {
+					"allOf": [
+						{
+							"$ref": "#/$defs/groupList"
+						}
+					],
+					"minItems": 1
+				}
+			},
+			"required": [
+				"id",
+				"_field_versions",
+				"_groups"
+			],
+			"propertyNames": {
+				"anyOf": [
+					{
+						"$ref": "#/$defs/fieldName"
+					},
+					{
+						"enum": [
+							"_field_versions",
+							"_groups"
+						]
+					}
+				]
+			}
+		}
+	}
+}

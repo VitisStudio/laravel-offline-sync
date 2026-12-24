@@ -1,0 +1,13 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/error-response.json",
+	"title": "Body of a 4xx or 5xx response",
+	"type": "object",
+	"properties": {
+		"message": {
+			"$ref": "common.json#/$defs/message"
+		}
+	},
+	"required": [],
+	"additionalProperties": false
+}

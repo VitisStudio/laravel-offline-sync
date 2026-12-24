@@ -1,0 +1,326 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/push-response.json",
+	"title": "POST /sync/push response body",
+	"type": "object",
+	"properties": {
+		"changes": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/changeResult"
+			}
+		},
+		"commands": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/commandResult"
+			}
+		}
+	},
+	"required": [
+		"changes",
+		"commands"
+	],
+	"additionalProperties": false,
+	"$defs": {
+		"changeResult": {
+			"oneOf": [
+				{
+					"type": "object",
+					"properties": {
+						"table": {
+							"$ref": "common.json#/$defs/tableName"
+						},
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"fields": {
+							"type": "object",
+							"propertyNames": {
+								"$ref": "common.json#/$defs/fieldName"
+							},
+							"additionalProperties": {
+								"$ref": "#/$defs/fieldResult"
+							},
+							"minProperties": 1
+						}
+					},
+					"required": [
+						"table",
+						"id",
+						"fields"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"table": {
+							"$ref": "common.json#/$defs/tableName"
+						},
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"outcome": {
+							"const": "applied"
+						}
+					},
+					"required": [
+						"table",
+						"id",
+						"outcome"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"table": {
+							"$ref": "common.json#/$defs/tableName"
+						},
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"outcome": {
+							"const": "rejected"
+						},
+						"reason": {
+							"enum": [
+								"business_rule",
+								"validation"
+							]
+						},
+						"message": {
+							"$ref": "common.json#/$defs/message"
+						},
+						"server_fields": {
+							"type": "object",
+							"propertyNames": {
+								"$ref": "common.json#/$defs/fieldName"
+							},
+							"additionalProperties": {
+								"type": "object",
+								"properties": {
+									"value": {},
+									"version": {
+										"$ref": "common.json#/$defs/version"
+									}
+								},
+								"required": [
+									"value",
+									"version"
+								],
+								"additionalProperties": false
+							}
+						}
+					},
+					"required": [
+						"table",
+						"id",
+						"outcome",
+						"reason"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"table": {
+							"$ref": "common.json#/$defs/tableName"
+						},
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"outcome": {
+							"const": "rejected"
+						},
+						"reason": {
+							"enum": [
+								"deleted_on_server",
+								"out_of_scope"
+							]
+						},
+						"message": {
+							"$ref": "common.json#/$defs/message"
+						}
+					},
+					"required": [
+						"table",
+						"id",
+						"outcome",
+						"reason"
+					],
+					"additionalProperties": false
+				}
+			]
+		},
+		"fieldResult": {
+			"oneOf": [
+				{
+					"type": "object",
+					"properties": {
+						"outcome": {
+							"const": "applied"
+						},
+						"version": {
+							"$ref": "common.json#/$defs/version"
+						}
+					},
+					"required": [
+						"outcome",
+						"version"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"outcome": {
+							"const": "merged"
+						},
+						"version": {
+							"$ref": "common.json#/$defs/version"
+						}
+					},
+					"required": [
+						"outcome",
+						"version"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"outcome": {
+							"const": "overridden"
+						},
+						"version": {
+							"$ref": "common.json#/$defs/version"
+						},
+						"server_value": {}
+					},
+					"required": [
+						"outcome",
+						"version",
+						"server_value"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"outcome": {
+							"const": "rejected"
+						},
+						"reason": {
+							"const": "field_conflict"
+						},
+						"server_value": {},
+						"server_version": {
+							"$ref": "common.json#/$defs/version"
+						},
+						"message": {
+							"$ref": "common.json#/$defs/message"
+						}
+					},
+					"required": [
+						"outcome",
+						"reason",
+						"server_value",
+						"server_version"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"outcome": {
+							"const": "rejected"
+						},
+						"reason": {
+							"const": "validation"
+						},
+						"server_value": {},
+						"server_version": {
+							"$ref": "common.json#/$defs/version"
+						},
+						"message": {
+							"$ref": "common.json#/$defs/message"
+						}
+					},
+					"required": [
+						"outcome",
+						"reason"
+					],
+					"additionalProperties": false
+				}
+			]
+		},
+		"commandResult": {
+			"oneOf": [
+				{
+					"type": "object",
+					"properties": {
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"status": {
+							"const": "pending"
+						}
+					},
+					"required": [
+						"id",
+						"status"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"status": {
+							"const": "done"
+						},
+						"result": {}
+					},
+					"required": [
+						"id",
+						"status",
+						"result"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"status": {
+							"const": "refused"
+						},
+						"reason": {
+							"enum": [
+								"business_rule",
+								"validation",
+								"deleted_on_server",
+								"out_of_scope"
+							]
+						},
+						"message": {
+							"$ref": "common.json#/$defs/message"
+						}
+					},
+					"required": [
+						"id",
+						"status",
+						"reason"
+					],
+					"additionalProperties": false
+				}
+			]
+		}
+	}
+}
