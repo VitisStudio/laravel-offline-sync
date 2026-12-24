@@ -27,11 +27,18 @@ class TestBuildController
     {
         // RESTART IDENTITY also restarts sync_version_seq, which sync_changes.version owns. The
         // piles trigger refuses TRUNCATE, which skips the log, so the reset turns triggers off.
-        DB::unprepared(<<<'SQL'
-            SET session_replication_role = replica;
-            TRUNCATE test_users, piles, pile_photos, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes RESTART IDENTITY;
-            SET session_replication_role = DEFAULT;
-            SQL);
+        // MySQL has no TRUNCATE trigger, and its versions come from sync_sequence.
+        DB::unprepared(DB::getDriverName() === 'mysql'
+            ? <<<'SQL'
+                TRUNCATE test_users; TRUNCATE piles; TRUNCATE pile_photos; TRUNCATE sync_changes; TRUNCATE sync_field_versions;
+                TRUNCATE sync_mutations; TRUNCATE sync_commands; TRUNCATE sync_user_groups; TRUNCATE sync_prunes;
+                UPDATE sync_sequence SET version = 0;
+                SQL
+            : <<<'SQL'
+                SET session_replication_role = replica;
+                TRUNCATE test_users, piles, pile_photos, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes RESTART IDENTITY;
+                SET session_replication_role = DEFAULT;
+                SQL);
 
         // The fixture migrations install the trigger of the Pile fixture, which syncs fewer fields.
         DB::unprepared(OfflineSync::driver()->triggerSql(SyncedTable::of(new ConformancePile)));
@@ -111,7 +118,9 @@ class TestBuildController
             return response()->json(['message' => 'The request needs days, a whole number from 1 to 3650.'], 422);
         }
 
-        DB::update('UPDATE sync_changes SET created_at = created_at - make_interval(days => ?)', [$days]);
+        DB::update(DB::getDriverName() === 'mysql'
+            ? 'UPDATE sync_changes SET created_at = created_at - INTERVAL ? DAY'
+            : 'UPDATE sync_changes SET created_at = created_at - make_interval(days => ?)', [$days]);
 
         return response()->noContent();
     }
