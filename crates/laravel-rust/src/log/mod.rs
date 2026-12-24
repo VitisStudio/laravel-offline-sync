@@ -5,6 +5,7 @@
 mod commands;
 mod trigger;
 
+use std::any::Any;
 use std::marker::PhantomData;
 
 use laravel::container::Registrar;
@@ -15,6 +16,8 @@ use laravel::time::Timestamp;
 pub use self::trigger::{TriggerState, trigger_sql, trigger_state};
 use crate::enums::{FieldPolicy, LoadStrategy};
 use crate::groups::{GroupKind, SyncGroup};
+use crate::pipes::pull::{self, ErasedPullPipe, PullPipe};
+use crate::pull::Loader;
 
 /// Makes a model synced, as the PHP package's `Syncable` trait, `$sync`, `$syncGroups` and
 /// `#[SyncLoad]` do. `make:sync-fields` compiles the declaration into the table's trigger.
@@ -29,7 +32,7 @@ use crate::groups::{GroupKind, SyncGroup};
 ///     const DELETED_AT: Column<Self, Option<Timestamp>> = Pile::deleted_at;
 /// }
 /// ```
-pub trait Synced: Model<Key: TextKey> {
+pub trait Synced: Model<Key: TextKey> + serde::Serialize {
     /// The synced fields, in the order the trigger lists them.
     const FIELDS: &'static [SyncField<Self>];
     /// At least one group, or every write fails at commit.
@@ -123,16 +126,50 @@ impl SyncedTable {
     }
 }
 
-/// The app's synced models, which `make:sync-fields` and `sync:check` work on. Add each one in a
-/// provider or `with_services`: `app.sync_models().add::<Pile>()`.
+/// The app's synced models, which the pull and the commands work on. Add each one in a provider or
+/// `with_services`: `app.sync_models().add::<Pile>()`.
 #[derive(Default)]
 pub struct SyncModels {
-    tables: Vec<SyncedTable>,
+    models: Vec<SyncModel>,
+}
+
+/// One synced model: what its trigger compiles from, and how a pull loads its rows.
+pub(crate) struct SyncModel {
+    pub(crate) table: SyncedTable,
+    pub(crate) load: Loader,
+    /// The model's pull pipes, a `Vec<ErasedPullPipe<M>>` for the `M` that `load` reads.
+    pub(crate) pull_pipes: Box<dyn Any + Send + Sync>,
 }
 
 impl SyncModels {
     pub fn add<M: Synced>(&mut self) -> &mut Self {
-        self.tables.push(SyncedTable::of::<M>());
+        self.models.push(SyncModel {
+            table: SyncedTable::of::<M>(),
+            load: crate::pull::load::<M>,
+            pull_pipes: Box::new(Vec::<ErasedPullPipe<M>>::new()),
+        });
+
+        self
+    }
+
+    /// Runs pipe `P` over the query that loads `M`'s rows in each pull, after the pipes added
+    /// before it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `M` was not added first.
+    pub fn pull_pipe<M: Synced, P: PullPipe<M>>(&mut self) -> &mut Self {
+        let pipes = self
+            .models
+            .iter_mut()
+            .find_map(|model| model.pull_pipes.downcast_mut::<Vec<ErasedPullPipe<M>>>())
+            .unwrap_or_else(|| {
+                panic!(
+                    "add {} with sync_models().add() before its pull pipes",
+                    M::META.name
+                )
+            });
+        pipes.push(pull::erase::<M, P>());
 
         self
     }
@@ -140,13 +177,16 @@ impl SyncModels {
     /// The model with this struct name or table name.
     #[must_use]
     pub fn find(&self, name: &str) -> Option<&SyncedTable> {
-        self.tables
-            .iter()
+        self.iter()
             .find(|table| table.model == name || table.table == name)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &SyncedTable> {
-        self.tables.iter()
+        self.models.iter().map(|model| &model.table)
+    }
+
+    pub(crate) fn models(&self) -> &[SyncModel] {
+        &self.models
     }
 }
 

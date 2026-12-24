@@ -7,22 +7,52 @@
 //! `make:sync-fields Pile` then writes the migration that installs the table's trigger, which
 //! logs every write to the table in `sync_changes`.
 
+mod config;
 pub mod enums;
 pub mod groups;
 pub mod log;
+pub mod pipes;
 mod provider;
+mod pull;
+mod routes;
 pub mod soft_delete;
 
+pub use config::SyncConfig;
 pub use enums::{
     ChangeOperation, CommandStatus, FieldPolicy, LoadStrategy, Outcome, RejectionReason,
 };
-pub use groups::SyncGroup;
+pub use groups::{SyncGroup, SyncGroupResolver};
 pub use log::{
     RegistersSyncModels, SyncField, SyncModels, Synced, SyncedTable, TriggerState, trigger_sql,
     trigger_state,
 };
+pub use pipes::pull::PullPipe;
 pub use provider::OfflineSyncServiceProvider;
+pub use pull::{PullQuery, pull};
+pub use routes::routes;
 pub use soft_delete::SoftDeletes;
 
 /// The sync tables and the shared trigger functions, as `protocol/sql/sync_tables.sql` holds them.
 pub const SYNC_TABLES_SQL: &str = include_str!("../sql/sync_tables.sql");
+
+/// The `pg_advisory_xact_lock` key: the ASCII bytes of "offsync!" as a signed 64-bit integer.
+pub const LOCK_KEY: i64 = 8_027_216_031_979_037_473;
+
+/// Runs `callback` in a transaction that holds the sync lock from its first statement, as the
+/// writes to `sync_user_groups` need.
+///
+/// # Errors
+///
+/// Fails when the transaction or the lock fails, or with the callback's error.
+pub async fn transaction<T>(
+    callback: impl AsyncFnOnce() -> laravel::Result<T>,
+) -> laravel::Result<T> {
+    laravel::db::transaction(async |_| {
+        laravel::db::query!("SELECT pg_advisory_xact_lock({LOCK_KEY})")
+            .statement()
+            .await?;
+
+        callback().await
+    })
+    .await
+}
