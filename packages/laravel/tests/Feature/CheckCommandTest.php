@@ -1,0 +1,27 @@
+<?php
+
+use VitisStudio\OfflineSync\Tests\Fixtures\Crew;
+use VitisStudio\OfflineSync\Tests\Fixtures\Pile;
+use VitisStudio\OfflineSync\Tests\Workbench\GroupsFromUser;
+
+beforeEach(fn () => config(['offline-sync.resolver' => GroupsFromUser::class]));
+
+it('passes when every model is Syncable and a resolver is set', function () {
+    config(['offline-sync.models' => [Pile::class => []]]);
+
+    $this->artisan('sync:check')->expectsOutputToContain(Pile::class)->assertSuccessful();
+});
+
+it('fails for a model with no syncGroups()', function () {
+    config(['offline-sync.models' => [Pile::class => [], Crew::class => []]]);
+
+    $this->artisan('sync:check')
+        ->expectsOutputToContain(Crew::class.' has no syncGroups()')
+        ->assertExitCode(1);
+});
+
+it('fails with no group resolver', function () {
+    config(['offline-sync.models' => [Pile::class => []], 'offline-sync.resolver' => null]);
+
+    $this->artisan('sync:check')->expectsOutputToContain('The group resolver does not resolve')->assertExitCode(1);
+});

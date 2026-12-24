@@ -5,7 +5,7 @@ return [
     /*
     | Each synced model, keyed by class, with the pipes that run for that model only.
     | 'pull' pipes narrow what a user sees. 'push' pipes run once for each pushed record.
-    | A model with no push pipe refuses every write to it.
+    | A model with no push pipe refuses every write to it. Run sync:check after a change here.
     |
     | App\Models\Pile::class => ['pull' => [], 'push' => [App\Sync\OwnsPile::class]],
     */
@@ -17,6 +17,25 @@ return [
     'pipes' => [
         'pull' => [],
         'push' => [],
+    ],
+
+    /*
+    | The app's class that implements VitisStudio\OfflineSync\Groups\SyncGroupResolver,
+    | which returns the sync groups each user may see. With none, every pull fails.
+    */
+    'resolver' => null,
+
+    /*
+    | The schema version of the app's synced models. A request for any other version gets 409.
+    */
+    'schema' => 1,
+
+    /*
+    | Where the sync routes live and the middleware that authenticates them, such as auth:sanctum.
+    */
+    'route' => [
+        'prefix' => 'sync',
+        'middleware' => ['auth'],
     ],
 
     /*
