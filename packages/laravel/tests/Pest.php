@@ -1,9 +1,11 @@
 <?php
 
 use Illuminate\Support\Facades\DB;
+use VitisStudio\OfflineSync\Tests\ClientTestCase;
 use VitisStudio\OfflineSync\Tests\TestCase;
 
 pest()->extend(TestCase::class)->in('Feature');
+pest()->extend(ClientTestCase::class)->in('Client');
 
 /** @return list<string> */
 function syncTableNames(): array

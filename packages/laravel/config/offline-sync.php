@@ -3,6 +3,12 @@
 return [
 
     /*
+    | Whether this app is a sync server. Set it to false in a client app that requires this package
+    | only for the model declarations: the package then adds no routes, migrations or commands.
+    */
+    'server' => (bool) env('OFFLINE_SYNC_SERVER', true),
+
+    /*
     | Each synced model, keyed by class, with the pipes that run for that model only.
     | 'pull' pipes narrow what a user sees. 'push' pipes run once for each pushed record.
     | A model with no push pipe refuses every write to it. Run sync:check after a change here.

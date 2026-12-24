@@ -23,6 +23,11 @@ class OfflineSyncServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // A client app requires this package only for the model declarations, so it gets nothing that touches its database.
+        if (! config('offline-sync.server')) {
+            return;
+        }
+
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->loadRoutesFrom(__DIR__.'/../routes/sync.php');
 

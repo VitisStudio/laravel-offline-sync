@@ -19,6 +19,12 @@ it('refuses a database it has no driver for, before sync:install creates anythin
         ->and(fn () => $this->artisan('sync:install'))->toThrow(UnsupportedDatabase::class);
 });
 
+it('still fails loudly when a server migrates on a database it has no driver for', function () {
+    config(['database.connections.lite' => ['driver' => 'sqlite', 'database' => ':memory:'], 'database.default' => 'lite']);
+
+    expect(fn () => $this->artisan('migrate'))->toThrow(UnsupportedDatabase::class, 'uses [sqlite]');
+});
+
 it('stores groups in the column type it names, and finds the changes that share a group', function () {
     $driver = OfflineSync::driver();
     DB::table('sync_changes')->insert([
