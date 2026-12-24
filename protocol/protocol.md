@@ -13,7 +13,7 @@ The format is modelled on the WatermelonDB sync format, but it is not compatible
 | Encoding | Request and response bodies are UTF-8 JSON with `Content-Type: application/json`. Streamed responses use `Content-Type: application/x-ndjson`. |
 | Record id | A string of 1 to 255 characters. The client chooses the id of a record that it creates. Use a ULID. |
 | Table name, field name | Lowercase ASCII that matches `^[a-z][a-z0-9_]*$`. A table name is the server's table name. |
-| Version | A non-negative JSON integer no greater than 2^53 - 1. All versions come from one global counter, the Postgres sequence `sync_version_seq`. |
+| Version | A non-negative JSON integer no greater than 2^53 - 1. All versions come from one global counter: the Postgres sequence `sync_version_seq`, or the one row of `sync_sequence` on MySQL. |
 | Cursor | A version. A client with cursor `N` has every change up to and including version `N` in its groups. A client that has never synced has cursor `0`. |
 | Group key | A non-empty string with no comma and no whitespace, by convention `<kind>:<id>`, such as `project:12`. |
 | Schema version | A positive integer that names the version of the app's synced models. Every request sends it as the `schema` query parameter. |
@@ -350,6 +350,8 @@ After a change commits, the server finds the users whose current groups overlap 
 
 A device that receives the event runs a normal pull.
 
+MySQL has no notify, so a listener on MySQL polls: it stamps, then compares the newest version of `sync_changes` and `sync_user_groups` with the last one it handled.
+
 In the Postgres DDL, `sync_log_change` and a trigger on `sync_user_groups` call `pg_notify('offline_sync', ...)`, so every commit that logs a change or changes a user's groups wakes a server's listener, whatever made the write. The payload is the transaction id, so a transaction notifies once, and a listener reads the versions and groups from the tables. A rolled-back transaction notifies no one.
 
 ## The cursor never skips a change
@@ -415,6 +417,17 @@ Two things defeat the design, and a server does not support them:
 
 - `SET CONSTRAINTS ALL IMMEDIATE`, or the same for a sync trigger, fires the triggers at the end of each statement. Version order still equals commit order, but a transaction that then takes more row locks holds the sync lock while it waits, so writers can deadlock, and Postgres aborts one of them. App code must not do this. The push handler does it only after its last row lock, as described above.
 - `session_replication_role = replica`, or `ALTER TABLE ... DISABLE TRIGGER`, turns the triggers off, so writes skip the log. Use them only to restore a database or reset a test one.
+
+### MySQL numbers committed changes
+
+MySQL has no deferred trigger and no lock that ends with the commit. On MySQL, the order comes after the commit instead. [`sql/mysql/sync_tables.sql`](sql/mysql/sync_tables.sql) holds the MySQL 8.0.17 DDL.
+
+- Each synced table has three `AFTER INSERT`, `AFTER UPDATE` and `AFTER DELETE` row triggers. Each makes one `CALL` to `sync_log_change` or `sync_log_update`, which append a `sync_changes` row with a null `version` and the changed fields in `fields`. They keep the Postgres rules for null and repeated groups, moved rows, deletes and updates that change nothing. A row with no groups fails the write with SQLSTATE `23000`.
+- A stamper numbers the changes. In a `READ COMMITTED` transaction it locks the one row of `sync_sequence` (`SELECT ... FOR UPDATE`), reads the changes with a null version in `id` order with `FOR UPDATE SKIP LOCKED`, draws that many versions from `sync_sequence`, sets each change's `version`, sets each listed field's `sync_field_versions` row, and commits. An uncommitted change holds the row lock of its insert, so `SKIP LOCKED` leaves it for a later stamp. Stamps commit one at a time, so version order is commit order, and a change gets a version only after it has committed.
+- A server stamps before every pull, bootstrap and load, and often enough that writes from every path get their versions. `laravel-php` also stamps after each Eloquent write commits, from its nudge listener's polls, and every minute.
+- A push stamps after its row lock and before it reads field versions, so a write that committed before the lock but has no version yet still conflicts. After its last write it takes the `sync_sequence` lock in its own transaction, holds it to the commit, stamps, and reads its own versions by the id it set in `@offline_sync_push`, which the triggers copy into `push_id`.
+- A transaction that takes a version without a synced table locks `sync_sequence` first and draws from it.
+- MySQL has no `TRUNCATE` trigger, so nothing refuses a `TRUNCATE` of a synced table, and it skips the log.
 
 ### A pull reads in one statement
 
@@ -506,7 +519,9 @@ A server exports its synced tables and commands as one JSON document that matche
 
 ## Sync tables
 
-The protocol fixes these tables, so every server creates the same ones. [`sql/sync_tables.sql`](sql/sync_tables.sql) holds the Postgres 16 DDL. Version 1 supports Postgres only as the server database.
+The protocol fixes these tables, so every server creates the same ones. [`sql/sync_tables.sql`](sql/sync_tables.sql) holds the Postgres 16 DDL, and [`sql/mysql/sync_tables.sql`](sql/mysql/sync_tables.sql) the MySQL 8.0.17 DDL. Version 1 supports Postgres and MySQL 8.0.17 or later as the server database. MariaDB has no multi-valued index, so it is not supported.
+
+On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable unique `version`, and its groups in a JSON column under a multi-valued index. `sync_mutations` keys its outcome on one hashed column, because a MySQL unique index treats nulls as distinct. A seventh table, `sync_sequence`, holds the counter and is the sync lock. Key columns use `utf8mb4_bin`, so they compare byte for byte, as Postgres `text` does.
 
 | Table | Holds | Key |
 | --- | --- | --- |

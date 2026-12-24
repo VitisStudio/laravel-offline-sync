@@ -23,7 +23,7 @@ protocol/scripts/validate-examples
 psql -v ON_ERROR_STOP=1 -1 -f protocol/sql/sync_tables.sql
 ```
 
-`validate-examples` needs [uv](https://docs.astral.sh/uv/). The SQL check needs an empty Postgres 16 database.
+`validate-examples` needs [uv](https://docs.astral.sh/uv/). The SQL check needs an empty Postgres 16 database. CI also loads `protocol/sql/mysql/sync_tables.sql` into MySQL 8.4 with `mysql < protocol/sql/mysql/sync_tables.sql`.
 
 ## Packages
 
