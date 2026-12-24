@@ -1,6 +1,7 @@
 <?php
 
 use OfflineSync\Conformance\Response;
+use OfflineSync\Conformance\Stream;
 use OfflineSync\Conformance\SyncClient;
 
 /** A client for the server under test, which it resets to its empty state. */
@@ -56,4 +57,27 @@ function version(object $row, string $field): int
 function id(int $n): string
 {
 	return sprintf('01JFZ8T3M6Q2W9D4H7K1N%05d', $n);
+}
+
+/**
+ * A seed record of the `pile_photos` fixture table, a photo of the pile with this id.
+ *
+ * @param array<string, mixed> $fields
+ * @return array{table: string, id: string, fields: array<string, mixed>}
+ */
+function photo(string $id, string $pileId, array $fields = []): array
+{
+	return ['table' => 'pile_photos', 'id' => $id, 'fields' => ['pile_id' => $pileId, ...$fields]];
+}
+
+/** The row with this id in a stream, or null. */
+function streamed(Stream $stream, string $id): ?object
+{
+	foreach ($stream->rows as $line) {
+		if ($line->row->id === $id) {
+			return $line->row;
+		}
+	}
+
+	return null;
 }

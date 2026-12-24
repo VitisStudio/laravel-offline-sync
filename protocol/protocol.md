@@ -192,7 +192,7 @@ POST /sync/load?schema=3
 | `requests[].key` | An index key that the model declares, such as `pile_id`. Omit `key` and `value` to load a `Lazy` model in full. |
 | `requests[].value` | The value of the index key, a string or an integer. |
 
-The response streams in the same line format as a bootstrap. It holds the matching rows in the user's groups, after the pull pipes, with no soft-deleted records. A request for an `Instant` model, or for a key that the model does not declare, gets 422.
+The response streams in the same line format as a bootstrap. It holds the matching rows in the user's groups, after the pull pipes, with no soft-deleted records. A request for a table that is not synced, for an `Instant` model, for a key that the model does not declare, or for a `partial` or `on_request` model without a key, gets 422. The server checks the whole request before the first line, so a refused request never starts a stream.
 
 ### Streamed responses
 

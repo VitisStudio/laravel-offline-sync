@@ -4,10 +4,11 @@ namespace VitisStudio\OfflineSync\Tests\Workbench;
 
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use VitisStudio\OfflineSync\Tests\Fixtures\PilePhoto;
 
 /**
  * Turns `vendor/bin/testbench serve` into the test build that conformance/README.md describes:
- * the fixture model, token auth, and the seeding routes. It does nothing unless
+ * the fixture models, token auth, and the seeding routes. It does nothing unless
  * OFFLINE_SYNC_TEST_BUILD is true, and it ships in no install, because tests/ is autoload-dev.
  */
 class TestBuildServiceProvider extends ServiceProvider
@@ -19,7 +20,7 @@ class TestBuildServiceProvider extends ServiceProvider
         }
 
         config([
-            'offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]]],
+            'offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]], PilePhoto::class => ['push' => [AllowPush::class]]],
             'offline-sync.resolver' => GroupsFromUser::class,
             'offline-sync.commands' => ['pile.append_note' => AppendNote::class],
             'offline-sync.route.middleware' => ['auth:sync-test'],
@@ -41,6 +42,8 @@ class TestBuildServiceProvider extends ServiceProvider
         Route::post('_sync-test/await', [TestBuildController::class, 'await']);
         Route::post('_sync-test/release', [TestBuildController::class, 'release']);
         Route::post('_sync-test/groups', [TestBuildController::class, 'groups']);
+        Route::post('_sync-test/age', [TestBuildController::class, 'age']);
+        Route::post('_sync-test/prune', [TestBuildController::class, 'prune']);
     }
 
     /**
