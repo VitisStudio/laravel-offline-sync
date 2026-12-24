@@ -1,0 +1,83 @@
+<?php
+
+namespace VitisStudio\OfflineSync\Pull;
+
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
+use VitisStudio\OfflineSync\Pipes\Pull\PullPipes;
+
+/**
+ * Loads records the way a user may see them: through the user's groups and the pull pipes. A
+ * record's groups come from its newest sync_changes row, never from the model's PHP code.
+ */
+final class VisibleRecords
+{
+    /** Ids per query, well under Postgres's limit of 65,535 bound parameters. */
+    private const int CHUNK = 1000;
+
+    public function __construct(
+        private readonly PullPipes $pipes,
+        private readonly PostgresPullStore $store,
+    ) {}
+
+    /**
+     * The rows of the listed records, split into the ones the user can see and the ids of the
+     * rest: deleted, filtered out by a pull pipe, or moved out of the user's groups.
+     *
+     * @param  array<string, list<string>>  $listed  Each listed record's groups from its newest log row, by id.
+     * @param  list<string>  $groups  The user's current groups.
+     * @return array{upserted: list<array<string, mixed>>, deleted: list<string>}
+     */
+    public function rows(Authenticatable $user, array $groups, SyncModel $model, array $listed): array
+    {
+        $table = $model->table();
+        $recordGroups = array_filter(
+            $listed,
+            fn (array $recordGroups) => array_intersect($recordGroups, $groups) !== [],
+        );
+        $visible = [];
+
+        foreach (array_chunk(array_keys($recordGroups), self::CHUNK) as $chunk) {
+            foreach ($this->pipes->scope($user, $model, $model->class::query()->whereKey($chunk))->get() as $row) {
+                $visible[(string) $row->getKey()] = $row;
+            }
+        }
+
+        $versions = $this->store->fieldVersions($table, array_keys($visible));
+        $fields = $model->fields();
+        $upserted = $deleted = [];
+
+        foreach (array_keys($listed) as $id) {
+            if (isset($visible[$id])) {
+                $upserted[] = $this->row($visible[$id], $fields, $versions[$id] ?? [], $recordGroups[$id]);
+            } else {
+                $deleted[] = $id;
+            }
+        }
+
+        return ['upserted' => $upserted, 'deleted' => $deleted];
+    }
+
+    /**
+     * @param  list<string>  $fields
+     * @param  array<string, int>  $versions
+     * @param  list<string>  $groups
+     * @return array<string, mixed>
+     */
+    private function row(Model $row, array $fields, array $versions, array $groups): array
+    {
+        $attributes = $row->attributesToArray();
+        $values = [];
+
+        foreach ($fields as $field) {
+            $values[$field] = $attributes[$field] ?? null;
+        }
+
+        return [
+            'id' => (string) $row->getKey(),
+            ...$values,
+            '_field_versions' => (object) array_intersect_key($versions, array_flip($fields)),
+            '_groups' => array_values($groups),
+        ];
+    }
+}

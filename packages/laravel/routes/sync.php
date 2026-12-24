@@ -1,0 +1,11 @@
+<?php
+
+use Illuminate\Support\Facades\Route;
+use VitisStudio\OfflineSync\Pull\PullController;
+
+Route::prefix(config('offline-sync.route.prefix'))
+    ->middleware(config('offline-sync.route.middleware'))
+    ->name('offline-sync.')
+    ->group(function () {
+        Route::get('pull', PullController::class)->name('pull');
+    });
