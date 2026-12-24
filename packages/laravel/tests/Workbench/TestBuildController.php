@@ -19,8 +19,18 @@ class TestBuildController
     /** How long a held seed waits for its release, and an await for its hold, before each gives up. */
     private const int HOLD_SECONDS = 10;
 
+    // TEMP trace for the hold flake.
+    public static function trace(string $event): void
+    {
+        $file = getenv('HOLD_TRACE');
+        if ($file) {
+            file_put_contents($file, sprintf("%.4f pid=%d ppid=%d %s\n", microtime(true), getmypid(), posix_getppid(), $event), FILE_APPEND | LOCK_EX);
+        }
+    }
+
     public function reset(): Response
     {
+        self::trace('reset start holds='.self::holds());
         // RESTART IDENTITY also restarts sync_version_seq, which sync_changes.version owns. The
         // piles trigger refuses TRUNCATE, which skips the log, so the reset turns triggers off.
         DB::unprepared(<<<'SQL'
@@ -40,6 +50,7 @@ class TestBuildController
     {
         $seed = $request->json()->all();
         $hold = $seed['hold'] ?? null;
+        self::trace('seed start hold='.($hold ?? '-'));
 
         try {
             // A held seed is a plain app transaction, as a slow app write would be. It takes the
@@ -47,13 +58,18 @@ class TestBuildController
             $users = $hold === null
                 ? OfflineSync::transaction(fn () => $this->write($seed))
                 : DB::transaction(function () use ($seed, $hold) {
+                    self::trace("seed tx begun {$hold}");
                     $users = $this->write($seed);
+                    self::trace("seed written {$hold}");
                     $this->signal($hold, 'open');
+                    self::trace("seed signalled {$hold} holds=".self::holds());
                     $this->wait($hold, 'released');
 
                     return $users;
                 });
         } catch (InvalidArgumentException|QueryException $e) {
+            self::trace('seed 422 '.$e->getMessage());
+
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
@@ -65,9 +81,13 @@ class TestBuildController
 
     public function await(Request $request): Response|JsonResponse
     {
+        self::trace('await start '.json_encode($request->json()->all()).' holds='.self::holds());
         try {
             $this->wait($this->holdKey($request), 'open');
+            self::trace('await saw open');
         } catch (InvalidArgumentException $e) {
+            clearstatcache();
+            self::trace('await 422 after clearstatcache exists='.var_export(file_exists(self::holds().'/'.$request->json('hold').'.open'), true).' ls='.json_encode(@scandir(self::holds())));
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
@@ -76,6 +96,7 @@ class TestBuildController
 
     public function release(Request $request): Response|JsonResponse
     {
+        self::trace('release start');
         try {
             $this->signal($this->holdKey($request), 'released');
         } catch (InvalidArgumentException $e) {
