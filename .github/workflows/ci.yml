@@ -56,6 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       laravel: ${{ steps.filter.outputs.laravel }}
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,6 +66,10 @@ jobs:
           filters: |
             laravel:
               - 'packages/laravel/**'
+              - 'protocol/**'
+              - '.github/workflows/ci.yml'
+            rust:
+              - 'crates/laravel-rust/**'
               - 'protocol/**'
               - '.github/workflows/ci.yml'
 
@@ -118,3 +123,63 @@ jobs:
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
           test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sync
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: sync
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/sync
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        working-directory: crates/laravel-rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/laravel-rust
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run the tests
+        run: cargo test --locked
+
+      - name: Run migrate in the test app on an empty database
+        run: |
+          psql -c 'CREATE DATABASE sync_live'
+          DATABASE_URL=postgres://postgres:postgres@localhost:5432/sync_live cargo run --locked --example test_app -- migrate --force
+          psql -d sync_live -c '\dt sync_*' -c '\df sync_*'
+          count=$(psql -d sync_live -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
+          test "$count" -eq 6 || { echo "expected 6 sync tables, found $count"; exit 1; }
+
+      - name: Check that the package ships the protocol SQL
+        run: |
+          cargo package --list --locked | tee "$RUNNER_TEMP/package.txt"
+          grep -qx 'sql/sync_tables.sql' "$RUNNER_TEMP/package.txt"
