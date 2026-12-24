@@ -80,6 +80,21 @@ it('waits for the app\'s commit before it records the change', function () {
     expect(memberGroups($user))->toMatchArray(['project:1' => 'left', 'project:2' => 'current']);
 });
 
+it('takes no lock on a pull whose groups did not change, whatever the collation', function () {
+    DB::statement('CREATE COLLATION IF NOT EXISTS sync_test_icu (provider = icu, locale = \'en-US\')');
+    DB::statement('ALTER TABLE sync_user_groups ALTER COLUMN group_key TYPE text COLLATE sync_test_icu');
+    $user = User::create(['key' => 'chief', 'groups' => ['Project:1', 'company:1'], 'api_token' => 'chief']);
+    $this->actingAs($user)->getJson('/sync/pull?cursor=0&schema=1')->assertOk();
+    $locks = 0;
+    DB::listen(function ($query) use (&$locks) {
+        $locks += (int) str_contains($query->sql, 'pg_advisory_xact_lock');
+    });
+
+    $this->actingAs($user)->getJson('/sync/pull?cursor=0&schema=1')->assertOk();
+
+    expect($locks)->toBe(0);
+});
+
 it('refuses a resolver group key that starts with the server\'s prefix', function () {
     $user = User::create(['key' => 'chief', 'groups' => ['_user:99'], 'api_token' => 'chief']);
 
