@@ -29,7 +29,18 @@ psql -v ON_ERROR_STOP=1 -1 -f protocol/sql/sync_tables.sql
 
 The root `composer.json` has a Composer `path` repository for `packages/*`, so a `composer require` at the root resolves each package from its folder. The `Split` workflow copies `packages/laravel/` to its read-only repo on each merge to `main`, because Packagist reads `composer.json` from the root of a repo.
 
-Status: in development. `crates/laravel-rust/` does not exist yet.
+## Crates
+
+`crates/laravel-rust/sql/sync_tables.sql` is a symlink to `protocol/sql/sync_tables.sql`. `cargo package` follows it and ships the file, so the published crate embeds the protocol's DDL with no copy to keep in step. Run the crate's checks from its folder against an empty Postgres 16 database:
+
+```sh
+cd crates/laravel-rust
+cargo fmt --check && cargo clippy --all-targets -- -D warnings
+DATABASE_URL=postgres://postgres@127.0.0.1/sync cargo test
+DATABASE_URL=postgres://postgres@127.0.0.1/sync cargo run --example test_app -- migrate --force
+```
+
+Status: in development. The crate creates the sync tables. Its routes come next.
 
 ## License
 
