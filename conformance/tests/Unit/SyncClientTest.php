@@ -195,3 +195,54 @@ it('sets a seeded user\'s groups', function () {
 	expect(json_decode((string) $fake->received[0]['request']->getBody(), true))->toBe(['user' => 'alice', 'groups' => ['project:2']])
 		->and(fn () => $fake->client->setGroups('bob', ['project:2']))->toThrow(ProtocolViolation::class);
 });
+
+/** A protocol stream example, a JSON array of lines, as the NDJSON body a server sends. */
+function ndjson(string $name): HttpResponse
+{
+	$lines = array_map(fn ($line) => json_encode($line), json_decode(example($name)));
+
+	return new HttpResponse(200, ['Content-Type' => 'application/x-ndjson'], implode("\n", $lines)."\n");
+}
+
+it('accepts each valid protocol stream example and refuses each invalid one', function (string $name) {
+	$fake = fakeServer(ndjson($name));
+	$lines = json_decode(example($name));
+
+	$stream = fn () => str_starts_with($name, 'load-')
+		? $fake->client->load('token-1', [['table' => 'pile_photos', 'key' => 'pile_id', 'value' => 'x']])
+		: $fake->client->bootstrap('token-1', 'project:12');
+
+	str_contains($name, '.invalid-')
+		? expect($stream)->toThrow(ProtocolViolation::class)
+		: expect($stream()->data->end->cursor)->toBe($lines[count($lines) - 1]->cursor);
+})->with(array_map(
+	fn (string $path) => basename($path, '.json'),
+	[...glob(dirname(__DIR__, 3).'/protocol/examples/bootstrap-response.*.json'), ...glob(dirname(__DIR__, 3).'/protocol/examples/load-response.*.json')],
+));
+
+it('sends the bootstrap query and the load body, and splits the stream into rows and the end line', function () {
+	$fake = fakeServer(ndjson('bootstrap-response.joined-group'), ndjson('load-response.pile-photos'));
+
+	$bootstrap = $fake->client->bootstrap('token-1', 'project:12');
+	$load = $fake->client->load('token-1', [['table' => 'equipment']]);
+
+	expect($fake->received[0]['request']->getUri()->getQuery())->toBe('groups=project%3A12&schema=1')
+		->and((string) $fake->received[1]['request']->getBody())->toBe('{"requests":[{"table":"equipment"}]}')
+		->and($bootstrap->data->ids('piles'))->toBe(['01JFZ8T3M6Q2W9D4H7K1N5R8VB'])
+		->and($load->data->ids('pile_photos'))->toHaveCount(2)
+		->and($load->data->end->groups)->toBe(['company:7', 'crew:3', 'project:12']);
+});
+
+it('refuses a stream with no end line, a cut last line or another content type', function (HttpResponse $response) {
+	expect(fn () => fakeServer($response)->client->bootstrap('token-1'))->toThrow(ProtocolViolation::class);
+})->with([
+	'no end line' => [new HttpResponse(200, ['Content-Type' => 'application/x-ndjson'], '{"table":"piles","row":{"id":"a","_field_versions":{},"_groups":["g"]}}'."\n")],
+	'cut last line' => [new HttpResponse(200, ['Content-Type' => 'application/x-ndjson'], '{"cursor":1,"groups":[]}')],
+	'json content type' => [json(200, '{"cursor":1,"groups":[]}'."\n")],
+]);
+
+it('checks a refused load against error-response.json', function () {
+	$fake = fakeServer(json(422, '{"message":"piles loads in the bootstrap."}'));
+
+	expect($fake->client->load('token-1', [['table' => 'piles']])->status)->toBe(422);
+});

@@ -19,6 +19,9 @@ final readonly class SyncClient
 	/** The schema version of the fixture app that every test build serves. */
 	public const int SCHEMA_VERSION = 1;
 
+	/** The `$schema` argument of a request whose 2xx body is a line stream of stream-line.json lines. */
+	private const string STREAM = 'protocol/schemas/stream-line.json';
+
 	/** How long the server may take to answer an await or a held seed, in seconds, as conformance/README.md says. */
 	private const int HOLD_SECONDS = 10;
 
@@ -119,6 +122,46 @@ final readonly class SyncClient
 	}
 
 	/**
+	 * A bootstrap, whose 200 body is a line stream: `data` is then a Stream.
+	 *
+	 * @param string|null $groups A comma-separated list of group keys, or null for all the user's groups.
+	 */
+	public function bootstrap(string $token, ?string $groups = null, int $schema = self::SCHEMA_VERSION): Response
+	{
+		$query = array_filter(['groups' => $groups, 'schema' => (string) $schema], fn (?string $value) => $value !== null);
+		self::assertMatches('protocol/schemas/bootstrap-request.json', (object) $query, 'The bootstrap request');
+
+		return $this->sendAsync('GET', 'sync/bootstrap', $query, token: $token, schema: self::STREAM)->wait();
+	}
+
+	/**
+	 * A load, whose 200 body is a line stream: `data` is then a Stream.
+	 *
+	 * @param list<array<string, mixed>> $requests
+	 */
+	public function load(string $token, array $requests, int $schema = self::SCHEMA_VERSION): Response
+	{
+		$body = ['requests' => $requests];
+		self::assertMatches('protocol/schemas/load-request.json', json_decode(json_encode($body)), 'The load request');
+
+		return $this->sendAsync('POST', 'sync/load', ['schema' => (string) $schema], $body, $token, self::STREAM)->wait();
+	}
+
+	/** Moves every sync_changes row back by this many days, so the next prune treats it as that much older. */
+	public function age(int $days): void
+	{
+		$body = ['days' => $days];
+		self::assertMatches('conformance/schemas/age-request.json', (object) $body, 'The age request');
+		$this->expectNoContent($this->send('POST', '_sync-test/age', body: $body), 'POST /_sync-test/age');
+	}
+
+	/** Runs the server's log prune, with its default retention of 30 days. */
+	public function prune(): void
+	{
+		$this->expectNoContent($this->send('POST', '_sync-test/prune'), 'POST /_sync-test/prune');
+	}
+
+	/**
 	 * @param list<array<string, mixed>> $changes
 	 * @param list<array<string, mixed>> $commands
 	 */
@@ -212,6 +255,10 @@ final readonly class SyncClient
 		}
 
 		$type = $raw->getHeaderLine('Content-Type');
+		if ($schema === self::STREAM && $status < 400) {
+			return new Response($status, $this->stream($text, $type, $label));
+		}
+
 		if (! str_starts_with($type, 'application/json')) {
 			throw new ProtocolViolation("{$label} has Content-Type '{$type}', expected application/json.");
 		}
@@ -229,6 +276,44 @@ final readonly class SyncClient
 		self::assertMatches($schema, $data, $label);
 
 		return new Response($status, $data);
+	}
+
+	/** Checks each line of a stream against stream-line.json, and that the end line comes last and only there. */
+	private function stream(string $text, string $type, string $label): Stream
+	{
+		if (! str_starts_with($type, 'application/x-ndjson')) {
+			throw new ProtocolViolation("{$label} has Content-Type '{$type}', expected application/x-ndjson.");
+		}
+
+		if (! str_ends_with($text, "\n")) {
+			throw new ProtocolViolation("{$label} does not end with a newline, so its last line may be cut short.");
+		}
+
+		$rows = [];
+		$end = null;
+
+		foreach (explode("\n", substr($text, 0, -1)) as $number => $line) {
+			$lineLabel = "{$label}, line ".($number + 1);
+
+			if ($end !== null) {
+				throw new ProtocolViolation("{$lineLabel} follows the end line.");
+			}
+
+			try {
+				$data = json_decode($line, flags: JSON_THROW_ON_ERROR);
+			} catch (JsonException $error) {
+				throw new ProtocolViolation("{$lineLabel} is not JSON: {$error->getMessage()}");
+			}
+
+			self::assertMatches(self::STREAM, $data, $lineLabel);
+			property_exists($data, 'cursor') ? $end = $data : $rows[] = $data;
+		}
+
+		if ($end === null) {
+			throw new ProtocolViolation("{$label} has no end line.");
+		}
+
+		return new Stream($rows, $end);
 	}
 
 	private static function assertMatches(string $schema, mixed $document, string $label): void

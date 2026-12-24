@@ -41,7 +41,7 @@ The `Suite` workflow in [`.github/workflows/suite.yml`](../.github/workflows/sui
 
 ## Seeding contract
 
-A server's test build exposes five routes that set up the data for a scenario. A production build must not expose them, and it answers each with 404.
+A server's test build exposes seven routes that set up the data for a scenario. A production build must not expose them, and it answers each with 404.
 
 The routes take no authentication. They take and return UTF-8 JSON with `Content-Type: application/json`, as the protocol's endpoints do. A request that breaks this contract gets 422 with a body that matches [`error-response.json`](../protocol/schemas/error-response.json).
 
@@ -119,6 +119,14 @@ Other requests, seeds included, run while a seed is held. A held seed locks only
 
 The request body matches [`schemas/groups-request.json`](schemas/groups-request.json), such as `{ "user": "alice", "groups": ["project:2"] }`. From then on, the test build's group resolver returns these groups for the user, and the server adds `public` as before. The server records the change in `sync_user_groups` when it next recomputes the user's groups, at the start of a pull or a bootstrap. The response is 204. An unknown user key gets 422.
 
+### `POST /_sync-test/age`
+
+The request body matches [`schemas/age-request.json`](schemas/age-request.json), such as `{ "days": 31 }`. The server moves the `created_at` of every `sync_changes` row back by that many days, so that the next prune treats each change as that much older. The response is 204.
+
+### `POST /_sync-test/prune`
+
+The request has no body. The server runs its log prune with a retention of 30 days, as protocol.md's [Log retention](../protocol/protocol.md#log-retention) describes, and answers 204 once the prune has committed.
+
 ### Requests as a seeded user
 
 The suite sends every sync request with `Authorization: Bearer <token>`, where `<token>` comes from a seed response. The test build answers a request with no token, or with a token that it does not hold, with 401. A token stops working at the next reset.
@@ -127,7 +135,9 @@ The test build serves schema version `1`. A request with any other `schema` gets
 
 ### Fixture tables
 
-The test build has one synced model, `piles`. Each row has a string `id` primary key, a ULID of 26 characters, and a nullable `deleted_at` timestamp, as the protocol requires of every synced table.
+The test build has two synced models, `piles` and `pile_photos`. Each row has a string `id` primary key, a ULID of 26 characters, and a nullable `deleted_at` timestamp, as the protocol requires of every synced table.
+
+The `piles` table holds the piles.
 
 | Field | Type | Default | `FieldPolicy` |
 | --- | --- | --- | --- |
@@ -141,6 +151,17 @@ The test build has one synced model, `piles`. Each row has a string `id` primary
 - The groups of a pile are `company:<company_id>` and `project:<project_id>`.
 - The load strategy is `instant`.
 - The model has one push pipe, which passes every write that the user's groups allow. Without a push pipe, the server would refuse every write to the model.
+
+The `pile_photos` table holds the photos of a pile.
+
+| Field | Type | Default | `FieldPolicy` |
+| --- | --- | --- | --- |
+| `pile_id` | string | none, required | `last_writer_wins` |
+| `caption` | string or null | null | `last_writer_wins` |
+
+- The groups of a photo are the groups of its pile, `company:<company_id>` and `project:<project_id>`. A seed writes the pile before its photos.
+- The load strategy is `partial`, with the one index key `pile_id`.
+- The model has the same push pipe as `piles`.
 
 ### Fixture command
 
@@ -156,6 +177,7 @@ The test build has one command, `pile.append_note`, with the payload `{ "pile_id
 | --- | --- |
 | `src/SyncClient.php` | The HTTP client. It checks each request and response against its schema. |
 | `src/HeldSeed.php` | A seed that the server holds open until the scenario releases it. |
+| `src/Stream.php` | A bootstrap or load stream, split into its row lines and its end line. |
 | `src/Schemas.php` | The schema check. It maps each schema `$id` to a file in this checkout. |
 | `schemas/` | The schemas of the seeding routes. |
 | `tests/Scenarios/` | The scenarios, which run against `SYNC_BASE_URL`. |

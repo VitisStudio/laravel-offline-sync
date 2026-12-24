@@ -10,8 +10,12 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\NullOutput;
+use VitisStudio\OfflineSync\Console\PruneCommand;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
+use VitisStudio\OfflineSync\Tests\Fixtures\PilePhoto;
 
 /** The seeding contract of conformance/README.md. */
 class TestBuildController
@@ -25,7 +29,7 @@ class TestBuildController
         // piles trigger refuses TRUNCATE, which skips the log, so the reset turns triggers off.
         DB::unprepared(<<<'SQL'
             SET session_replication_role = replica;
-            TRUNCATE test_users, piles, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes RESTART IDENTITY;
+            TRUNCATE test_users, piles, pile_photos, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes RESTART IDENTITY;
             SET session_replication_role = DEFAULT;
             SQL);
 
@@ -99,6 +103,30 @@ class TestBuildController
         return response()->noContent();
     }
 
+    public function age(Request $request): Response|JsonResponse
+    {
+        $days = $request->json('days');
+
+        if (! is_int($days) || $days < 1 || $days > 3650) {
+            return response()->json(['message' => 'The request needs days, a whole number from 1 to 3650.'], 422);
+        }
+
+        DB::update('UPDATE sync_changes SET created_at = created_at - make_interval(days => ?)', [$days]);
+
+        return response()->noContent();
+    }
+
+    public function prune(): Response
+    {
+        // The package registers its commands only in the console, so the route runs this one itself.
+        config(['offline-sync.retention_days' => 30]);
+        $command = app(PruneCommand::class);
+        $command->setLaravel(app());
+        $command->run(new ArrayInput([]), new NullOutput);
+
+        return response()->noContent();
+    }
+
     /**
      * @param  array<string, mixed>  $seed
      * @return array<string, array{id: string, token: string}>
@@ -117,26 +145,25 @@ class TestBuildController
             $users[$user['key']] = ['id' => (string) $created->id, 'token' => $created->api_token];
         }
 
-        $fields = ['company_id', ...array_keys((new ConformancePile)->syncFields())];
+        $tables = ['piles' => ConformancePile::class, 'pile_photos' => PilePhoto::class];
 
         foreach ($seed['records'] ?? [] as $record) {
-            if ($record['table'] !== 'piles') {
-                throw new InvalidArgumentException("{$record['table']} is not a fixture table.");
-            }
+            $class = $tables[$record['table']] ?? throw new InvalidArgumentException("{$record['table']} is not a fixture table.");
+            $fields = array_keys((new $class)->syncFields());
 
             if ($unknown = array_diff(array_keys($record['fields']), $fields)) {
                 throw new InvalidArgumentException('Unknown fields: '.implode(', ', $unknown).'.');
             }
 
-            if (ConformancePile::withTrashed()->whereKey($record['id'])->exists()) {
-                throw new InvalidArgumentException("The pile {$record['id']} exists.");
+            if ($class::withTrashed()->whereKey($record['id'])->exists()) {
+                throw new InvalidArgumentException("The {$record['table']} record {$record['id']} exists.");
             }
 
-            $pile = (new ConformancePile)->forceFill(['id' => $record['id'], ...$record['fields']]);
-            $pile->save();
+            $model = (new $class)->forceFill(['id' => $record['id'], ...$record['fields']]);
+            $model->save();
 
             if ($record['deleted'] ?? false) {
-                $pile->delete();
+                $model->delete();
             }
         }
 
