@@ -199,3 +199,22 @@ it('requires a synced model to declare its sync map', function () {
         use Syncable;
     };
 })->throws(LogicException::class, 'must declare protected array $sync');
+
+it('keeps each record\'s current groups for the bootstrap, and fills them in for rows written before the trigger', function () {
+    $driver = OfflineSync::driver();
+    DB::unprepared($driver->dropTriggerSql(SyncedTable::of(new Pile)));
+    DB::insert("INSERT INTO piles (id, company_id, project_id) VALUES ('before', 7, 12)");
+    DB::unprepared($driver->triggerSql(SyncedTable::of(new Pile)));
+    $moved = Pile::create(['company_id' => 7, 'project_id' => 12]);
+    $moved->update(['project_id' => 13]);
+    $deleted = Pile::create(['company_id' => 8, 'project_id' => 14]);
+    $deleted->forceDelete();
+
+    $members = fn (array $groups) => array_merge(...$driver->groupMembers(SyncedTable::of(new Pile), $groups, 1000));
+
+    expect($members(['project:12']))->toBe(['before'])
+        ->and($members(['project:13', 'company:9']))->toBe([$moved->id])
+        ->and($members(['company:7']))->toEqualCanonicalizing(['before', $moved->id])
+        ->and($members(['company:8']))->toBe([$deleted->id])
+        ->and(json_decode(DB::table('sync_record_groups')->where('record_id', $moved->id)->selectRaw('array_to_json(groups) AS groups')->value('groups')))->toBe(['company:7', 'project:13']);
+});
