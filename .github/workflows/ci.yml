@@ -319,6 +319,14 @@ jobs:
       - name: Install dependencies
         run: composer update --no-interaction --no-progress --prefer-dist
 
+      # MySQL 8.4 reads with O_DIRECT, so the OS page cache does not back its 128 MB default
+      # buffer pool, as it backs Postgres's shared buffers. A server sizes the pool for its data;
+      # the probes' million-row tables need about 1 GB.
+      - name: Size the InnoDB buffer pool for the probes
+        run: |
+          mysql -h 127.0.0.1 -uroot -proot -e 'SET GLOBAL innodb_buffer_pool_size = 1073741824'
+          mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT @@innodb_buffer_pool_size, @@innodb_flush_method"
+
       - name: Run the MySQL tests
         run: vendor/bin/pest --testsuite=MySql
 
