@@ -15,7 +15,8 @@ use support::{Pile, PilePhoto, create_tables, run, set_groups};
 
 /// 100,000 piles in 500 projects; change i rewrites pile i % 100,000, in that pile's project. The
 /// seed writes the log itself, so the piles trigger is off while it inserts the piles. User 1 is
-/// an office user in 50 of the 500 projects, whose groups the first pull records.
+/// an office user in 50 of the 500 projects, and user 3 one in the 100 projects of the 100 newest
+/// changes, 401 to 499 and 0. The first pull of each records their groups.
 async fn seed(app: &laravel::Application) -> laravel::Result<()> {
     let seeded = Instant::now();
     create_tables().await?;
@@ -34,23 +35,29 @@ async fn seed(app: &laravel::Application) -> laravel::Result<()> {
         .to_owned())
     .await?;
 
-    let groups: Vec<String> = (0..50)
-        .map(|project| format!("project:{project}"))
-        .collect();
-    let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
-    set_groups(1, &groups).await?;
-    pull(app, 999_999_999).await;
+    for (user, projects) in [
+        (1, (0..50).collect::<Vec<_>>()),
+        (3, [0].into_iter().chain(401..500).collect()),
+    ] {
+        let groups: Vec<String> = projects
+            .iter()
+            .map(|project| format!("project:{project}"))
+            .collect();
+        let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
+        set_groups(user, &groups).await?;
+        pull(app, user, 999_999_999).await;
+    }
 
     println!("seeded in {:.1} s", seeded.elapsed().as_secs_f64());
 
     Ok(())
 }
 
-async fn pull(app: &laravel::Application, cursor: i64) -> Value {
+async fn pull(app: &laravel::Application, user: i64, cursor: i64) -> Value {
     let response = app
         .get(format!("/sync/pull?cursor={cursor}&schema=1"))
         .header("accept", "application/json")
-        .token("1")
+        .token(user.to_string())
         .await;
     response.assert_status(200);
 
@@ -59,13 +66,18 @@ async fn pull(app: &laravel::Application, cursor: i64) -> Value {
 
 /// Pulls from `cursor` `runs` times after 10% as many warm-up runs. Returns the p50 and p95 in
 /// milliseconds and the rows the last pull listed.
-async fn probe(app: &laravel::Application, cursor: i64, runs: usize) -> (f64, f64, usize) {
+async fn probe(
+    app: &laravel::Application,
+    user: i64,
+    cursor: i64,
+    runs: usize,
+) -> (f64, f64, usize) {
     let mut timings = Vec::with_capacity(runs);
     let mut listed = 0;
 
     for run in 0..runs + runs / 10 {
         let started = Instant::now();
-        let pulled = pull(app, cursor).await;
+        let pulled = pull(app, user, cursor).await;
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
 
         if run >= runs / 10 {
@@ -84,7 +96,11 @@ async fn probe(app: &laravel::Application, cursor: i64, runs: usize) -> (f64, f6
 
 /// The scan nodes and timing of `EXPLAIN ANALYZE` for the one statement that a pull from
 /// `cursor` runs, with the bindings in the order the statement captures them.
-async fn explain(app: &laravel::Application, cursor: i64) -> laravel::Result<Vec<String>> {
+async fn explain(
+    app: &laravel::Application,
+    user: i64,
+    cursor: i64,
+) -> laravel::Result<Vec<String>> {
     let statement = Arc::new(Mutex::new(None::<String>));
     let seen = Arc::clone(&statement);
     db::listen(move |query| {
@@ -93,7 +109,7 @@ async fn explain(app: &laravel::Application, cursor: i64) -> laravel::Result<Vec
             *seen = Some(query.sql.to_string());
         }
     });
-    pull(app, cursor).await;
+    pull(app, user, cursor).await;
 
     let sql = statement
         .lock()
@@ -108,7 +124,7 @@ async fn explain(app: &laravel::Application, cursor: i64) -> laravel::Result<Vec
             .unprepared()
             .await?;
         let plan = tx.query(db::AssertSqlSafe(format!(
-            "EXPLAIN (ANALYZE, COSTS OFF) EXECUTE pull_read({cursor}, {cursor}, '1', {cursor}, '{tables}', {cursor}, {cursor})"
+            "EXPLAIN (ANALYZE, COSTS OFF) EXECUTE pull_read({cursor}, {cursor}, '{user}', {cursor}, '{tables}', {cursor}, {cursor})"
         )))
         .select()
         .await?;
@@ -130,27 +146,29 @@ async fn explain(app: &laravel::Application, cursor: i64) -> laravel::Result<Vec
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pull_from_100_changes_back_takes_under_50_ms_at_p95_with_1_000_000_changes() {
+async fn a_pull_listing_100_rows_from_100_changes_back_takes_under_50_ms_at_p95_with_1_000_000_changes()
+ {
     let (app, _dir) = support::app("pull_probe").await;
 
     app.scope(async || -> laravel::Result<()> {
         seed(&app).await?;
 
-        let (p50, p95, listed) = probe(&app, 1_000_000 - 100, 200).await;
+        // Change i is in project i % 500, so the 100 newest changes fall in user 3's projects.
+        let (p50, p95, listed) = probe(&app, 3, 1_000_000 - 100, 200).await;
         println!(
             "pull listing {listed} rows from 100 changes back, 200 runs: p50 {p50:.2} ms, p95 {p95:.2} ms"
         );
         for (label, cursor) in [("100 changes back", 1_000_000 - 100), ("cursor 0", 0)] {
             println!(
                 "plan of the pull statement, {label}:\n    {}",
-                explain(&app, cursor).await?.join("\n    ")
+                explain(&app, 3, cursor).await?.join("\n    ")
             );
         }
-        assert!(listed > 0);
+        assert_eq!(listed, 100);
         assert!(p95 < 50.0, "p95 {p95:.2} ms is over the 50 ms limit");
 
-        let (p50, p95, listed) = probe(&app, 1_000_000 - 100_000, 20).await;
-        let plan = explain(&app, 1_000_000 - 100_000).await?;
+        let (p50, p95, listed) = probe(&app, 1, 1_000_000 - 100_000, 20).await;
+        let plan = explain(&app, 1, 1_000_000 - 100_000).await?;
         println!(
             "pull listing {listed} rows from 100,000 changes back, 20 runs: p50 {p50:.2} ms, p95 {p95:.2} ms"
         );
