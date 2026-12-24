@@ -10,13 +10,14 @@ use VitisStudio\OfflineSync\Tests\Fixtures\PilePhoto;
 /**
  * Turns `vendor/bin/testbench serve` into the test build that conformance/README.md describes:
  * the fixture models, token auth, and the seeding routes. It does nothing unless
- * OFFLINE_SYNC_TEST_BUILD is true, and it ships in no install, because tests/ is autoload-dev.
+ * OFFLINE_SYNC_TEST_BUILD is true outside production, and it ships in no install, because tests/
+ * is autoload-dev.
  */
 class TestBuildServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        if (! self::enabled()) {
+        if (! $this->enabled()) {
             return;
         }
 
@@ -32,7 +33,7 @@ class TestBuildServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        if (! self::enabled()) {
+        if (! $this->enabled()) {
             return;
         }
 
@@ -51,10 +52,15 @@ class TestBuildServiceProvider extends ServiceProvider
 
     /**
      * Testbench turns putenv off while it boots, so env() sees only $_SERVER and $_ENV. Under the
-     * built-in server with variables_order=GPCS both lack the process environment, and getenv() does not.
+     * built-in server with variables_order=GPCS both lack the process environment, and getenv() does
+     * not. There env('APP_ENV') reads the skeleton's .env, so a production APP_ENV shows only in getenv().
      */
-    private static function enabled(): bool
+    private function enabled(): bool
     {
+        if ($this->app->environment('production') || getenv('APP_ENV') === 'production') {
+            return false;
+        }
+
         return filter_var(env('OFFLINE_SYNC_TEST_BUILD') ?? getenv('OFFLINE_SYNC_TEST_BUILD'), FILTER_VALIDATE_BOOL);
     }
 }
