@@ -137,3 +137,29 @@ BEGIN
 		USING ERRCODE = 'feature_not_supported';
 END
 $$;
+
+-- Logs each command row in the reserved group of its user, so the status and result that the
+-- server writes onto the row reach the user's devices through a pull. A command is never
+-- deleted through sync, so only an insert and an update log.
+CREATE OR REPLACE FUNCTION sync_commands_sync_log()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF TG_OP = 'INSERT' THEN
+		PERFORM sync_log_change('sync_commands', NEW.id, 'create', ARRAY['_user:' || NEW.user_id],
+			ARRAY['seq', 'name', 'payload', 'status', 'reason', 'message', 'result']);
+	ELSE
+		PERFORM sync_log_update('sync_commands', NEW.id, false, false,
+			ARRAY['_user:' || OLD.user_id], ARRAY['_user:' || NEW.user_id], array_remove(ARRAY[
+				CASE WHEN NEW.status IS DISTINCT FROM OLD.status THEN 'status' END,
+				CASE WHEN NEW.reason IS DISTINCT FROM OLD.reason THEN 'reason' END,
+				CASE WHEN NEW.message IS DISTINCT FROM OLD.message THEN 'message' END,
+				CASE WHEN NEW.result IS DISTINCT FROM OLD.result THEN 'result' END
+			]::text[], NULL));
+	END IF;
+
+	RETURN NULL;
+END
+$$;
+
+CREATE CONSTRAINT TRIGGER sync_commands_sync AFTER INSERT OR UPDATE ON sync_commands
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sync_commands_sync_log();
