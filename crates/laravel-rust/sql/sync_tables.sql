@@ -1,0 +1,1 @@
+../../../protocol/sql/sync_tables.sql
