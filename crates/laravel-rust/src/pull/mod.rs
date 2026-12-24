@@ -1,4 +1,5 @@
-//! `GET /sync/pull`: every change after the cursor in the user's sync groups.
+//! `GET /sync/pull`: every change after the cursor in the user's sync groups, the user's own
+//! commands among them.
 
 pub(crate) mod store;
 
@@ -11,6 +12,7 @@ use laravel::container::Inject;
 use laravel::http::{IntoResponse, Json, Query, Response, StatusCode};
 use serde_json::{Map, Value, json};
 
+use crate::commands::rows as commands;
 use crate::config::SyncConfig;
 use crate::groups::{self, SyncGroupResolver};
 use crate::log::{SyncModel, SyncModels, Synced, TriggerState, trigger_state};
@@ -66,7 +68,11 @@ pub async fn pull<R: SyncGroupResolver>(
 
     let user_id = groups::user_id(&user)?;
     let groups = groups::refresh(&*resolver, &user, &user_id).await?;
-    let tables: Vec<&str> = models.iter().map(|table| table.table).collect();
+    let tables: Vec<&str> = models
+        .iter()
+        .map(|table| table.table)
+        .chain([commands::TABLE])
+        .collect();
     let window = store::read(cursor, &user_id, &tables).await?;
 
     if window.reset {
@@ -76,6 +82,11 @@ pub async fn pull<R: SyncGroupResolver>(
     let mut changes = Map::new();
 
     for (table, listed) in &window.listed {
+        if table == commands::TABLE {
+            changes.insert(table.clone(), commands::rows(&user_id, listed).await?);
+            continue;
+        }
+
         let model = models
             .models()
             .iter()
