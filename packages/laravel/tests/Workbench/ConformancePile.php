@@ -14,6 +14,9 @@ class ConformancePile extends Pile
 
     protected $table = 'piles';
 
+    /** MySQL stores a boolean as tinyint, so the cast keeps it a JSON boolean on the wire. */
+    protected $casts = ['approved' => 'boolean'];
+
     /** @var array<string, FieldPolicy> */
     protected array $sync = [
         'company_id' => FieldPolicy::LastWriterWins,

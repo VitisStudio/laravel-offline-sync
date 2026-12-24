@@ -2,11 +2,12 @@
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
+use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Tests\ClientTestCase;
 use VitisStudio\OfflineSync\Tests\TestCase;
 use VitisStudio\OfflineSync\Tests\Workbench\User;
 
-pest()->extend(TestCase::class)->in('Feature');
+pest()->extend(TestCase::class)->in('Feature', 'MySql');
 pest()->extend(ClientTestCase::class)->in('Client');
 
 /** @return list<string> */
@@ -84,4 +85,33 @@ function streamLines(TestResponse $response): array
 function streamedIds(array $stream, string $table = 'piles'): array
 {
     return array_values(array_map(fn (array $line) => $line['row']['id'], array_filter($stream['rows'], fn (array $line) => $line['table'] === $table)));
+}
+
+/**
+ * The MySQL tests run only on a mysql connection, each from a fresh database, because the
+ * stamper numbers only committed changes and so the tests commit their writes.
+ */
+function onMySql(): void
+{
+    beforeEach(function () {
+        if (DB::getDriverName() !== 'mysql') {
+            test()->markTestSkipped('Needs DB_CONNECTION=mysql.');
+        }
+
+        test()->artisan('migrate:fresh');
+    });
+}
+
+/** Numbers every committed change, as a pull does first. */
+function stampNow(): int
+{
+    return OfflineSync::driver()->stamper()->stamp();
+}
+
+/** @return list<array{version: int|null, table: string, id: string, op: string, groups: list<string>}> */
+function mySqlLog(): array
+{
+    return DB::table('sync_changes')->orderByRaw('version IS NULL, version, id')->get()
+        ->map(fn ($row) => ['version' => $row->version, 'table' => $row->table_name, 'id' => $row->record_id, 'op' => $row->op, 'groups' => json_decode($row->groups)])
+        ->all();
 }
