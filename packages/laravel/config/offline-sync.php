@@ -53,7 +53,8 @@ return [
     ],
 
     /*
-    | Days to keep sync_changes rows. A client whose cursor is older resets.
+    | Days to keep sync_changes rows. sync:prune, which runs daily, deletes older rows, and a
+    | client whose cursor is below the newest pruned version resets.
     */
     'retention_days' => (int) env('OFFLINE_SYNC_RETENTION_DAYS', 30),
 
