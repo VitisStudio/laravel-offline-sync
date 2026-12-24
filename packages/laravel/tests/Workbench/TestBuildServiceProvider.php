@@ -2,6 +2,7 @@
 
 namespace VitisStudio\OfflineSync\Tests\Workbench;
 
+use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use VitisStudio\OfflineSync\Tests\Fixtures\PilePhoto;
@@ -36,6 +37,8 @@ class TestBuildServiceProvider extends ServiceProvider
         }
 
         $this->loadMigrationsFrom(dirname(__DIR__).'/database/migrations');
+
+        Broadcast::routes(['middleware' => ['auth:sync-test']]);
 
         Route::post('_sync-test/reset', [TestBuildController::class, 'reset']);
         Route::post('_sync-test/seed', [TestBuildController::class, 'seed']);

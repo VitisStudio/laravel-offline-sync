@@ -4,6 +4,8 @@ laravel: '@testbench'
 providers:
   - VitisStudio\OfflineSync\OfflineSyncServiceProvider
   - VitisStudio\OfflineSync\Tests\Workbench\TestBuildServiceProvider
+  - Laravel\Reverb\ApplicationManagerServiceProvider
+  - Laravel\Reverb\ReverbServiceProvider
 
 env:
   - DB_CONNECTION=pgsql

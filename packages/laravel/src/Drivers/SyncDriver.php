@@ -3,6 +3,7 @@
 namespace VitisStudio\OfflineSync\Drivers;
 
 use Closure;
+use VitisStudio\OfflineSync\Nudge\ChangeFeed;
 
 /**
  * Everything about the version log that depends on the database. The app's writes never call
@@ -72,4 +73,7 @@ interface SyncDriver
      * @return T
      */
     public function transaction(Closure $callback): mixed;
+
+    /** Opens a feed that wakes on each commit that logs a change or changes a user's groups. */
+    public function changeFeed(): ChangeFeed;
 }

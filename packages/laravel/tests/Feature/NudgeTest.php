@@ -1,0 +1,194 @@
+<?php
+
+use Illuminate\Support\Facades\Broadcast;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use VitisStudio\OfflineSync\Drivers\SyncedTable;
+use VitisStudio\OfflineSync\Events\SyncChanged;
+use VitisStudio\OfflineSync\Facades\OfflineSync;
+use VitisStudio\OfflineSync\Groups\UserGroups;
+use VitisStudio\OfflineSync\Nudge\Nudger;
+use VitisStudio\OfflineSync\Nudge\PostgresChangeFeed;
+use VitisStudio\OfflineSync\Tests\Fixtures\RecordingBroadcaster;
+use VitisStudio\OfflineSync\Tests\Workbench\AllowPush;
+use VitisStudio\OfflineSync\Tests\Workbench\ConformancePile;
+use VitisStudio\OfflineSync\Tests\Workbench\GroupsFromUser;
+use VitisStudio\OfflineSync\Tests\Workbench\User;
+
+usesCommittedWrites();
+
+beforeEach(function () {
+    config([
+        'offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]]],
+        'offline-sync.resolver' => GroupsFromUser::class,
+    ]);
+    DB::unprepared(OfflineSync::driver()->triggerSql(SyncedTable::of(new ConformancePile)));
+});
+
+/** @param  list<string>  $groups */
+function member(string $key, array $groups): User
+{
+    $user = User::create(['key' => $key, 'groups' => $groups, 'api_token' => $key]);
+    app(UserGroups::class)->refresh($user);
+
+    return $user;
+}
+
+/** A nudger that has started listening, after the setup's own commits. */
+function listening(): Nudger
+{
+    $nudger = app(Nudger::class);
+    $nudger->turn(0);
+
+    return $nudger;
+}
+
+function nudgePile(int $project, string $notes = ''): ConformancePile
+{
+    return tap((new ConformancePile)->forceFill(['company_id' => 1, 'project_id' => $project, 'notes' => $notes]))->save()->refresh();
+}
+
+function recordBroadcasts(): RecordingBroadcaster
+{
+    $recorder = new RecordingBroadcaster;
+    Broadcast::extend('recording', fn () => $recorder);
+    config(['broadcasting.default' => 'recording', 'broadcasting.connections.recording' => ['driver' => 'recording']]);
+
+    return $recorder;
+}
+
+function newestVersion(): int
+{
+    return (int) DB::table('sync_changes')->max('version');
+}
+
+it('fires one SyncChanged for the two users of project:12 after one commit there, and for no one else', function () {
+    Event::fake([SyncChanged::class]);
+    $first = member('first', ['project:12']);
+    $second = member('second', ['project:12']);
+    member('other', ['project:9']);
+    $nudger = listening();
+
+    nudgePile(12);
+
+    expect($nudger->turn(1000))->toBe(2);
+    Event::assertDispatchedTimes(SyncChanged::class, 1);
+    Event::assertDispatched(SyncChanged::class, fn (SyncChanged $event) => $event->userIds === [(string) $first->id, (string) $second->id]
+        && $event->cursor === newestVersion() && $event->groups === ['project:12']);
+});
+
+it('broadcasts that commit to the private channels of those two users only, with no row data', function () {
+    $broadcasts = recordBroadcasts();
+    $first = member('first', ['project:12']);
+    $second = member('second', ['project:12']);
+    member('other', ['project:9']);
+    $nudger = listening();
+
+    nudgePile(12, 'the row data that must stay off the wire');
+    $nudger->turn(1000);
+
+    expect($broadcasts->sent)->toHaveCount(1)
+        ->and($broadcasts->sent[0]['channels'])->toBe(["private-offline-sync.user.{$first->id}", "private-offline-sync.user.{$second->id}"])
+        ->and($broadcasts->sent[0]['event'])->toBe('SyncChanged')
+        ->and($broadcasts->sent[0]['payload'])->toBe(['cursor' => newestVersion(), 'groups' => ['project:12']])
+        ->and(json_encode($broadcasts->sent[0]['payload']))->not->toContain('row data');
+});
+
+it('lets a user subscribe to their own channel and to no other user\'s', function () {
+    config(['broadcasting.default' => 'reverb', 'broadcasting.connections.reverb' => [
+        'driver' => 'reverb', 'key' => 'key', 'secret' => 'secret', 'app_id' => 'app', 'options' => ['host' => '127.0.0.1', 'port' => 8085, 'scheme' => 'http', 'useTLS' => false],
+    ]]);
+    Broadcast::routes();
+    $first = member('first', ['project:12']);
+    $second = member('second', ['project:12']);
+
+    $this->actingAs($first)->post('/broadcasting/auth', ['socket_id' => '1234.5678', 'channel_name' => "private-offline-sync.user.{$second->id}"])->assertForbidden();
+    $this->actingAs($first)->post('/broadcasting/auth', ['socket_id' => '1234.5678', 'channel_name' => "private-offline-sync.user.{$first->id}"])
+        ->assertOk()->assertJsonStructure(['auth']);
+});
+
+it('nudges after a raw DB::statement UPDATE', function () {
+    Event::fake([SyncChanged::class]);
+    $user = member('first', ['project:12']);
+    $pile = nudgePile(12);
+    $nudger = listening();
+
+    DB::statement("UPDATE piles SET notes = 'typed by hand' WHERE id = ?", [$pile->id]);
+
+    expect($nudger->turn(1000))->toBe(1);
+    Event::assertDispatched(SyncChanged::class, fn (SyncChanged $event) => $event->userIds === [(string) $user->id] && $event->cursor === newestVersion());
+});
+
+it('nudges no one for a rolled-back write', function () {
+    Event::fake([SyncChanged::class]);
+    member('first', ['project:12']);
+    $pile = nudgePile(12);
+    $nudger = listening();
+
+    rescue(fn () => DB::transaction(function () use ($pile) {
+        DB::statement("UPDATE piles SET notes = 'never' WHERE id = ?", [$pile->id]);
+
+        throw new RuntimeException('roll back');
+    }), report: false);
+
+    expect($nudger->turn(300))->toBe(0);
+    Event::assertNotDispatched(SyncChanged::class);
+});
+
+it('nudges a user whose own groups change', function () {
+    Event::fake([SyncChanged::class]);
+    $user = member('first', ['project:9']);
+    $nudger = listening();
+
+    $user->update(['groups' => ['project:12']]);
+    app(UserGroups::class)->refresh($user);
+
+    expect($nudger->turn(1000))->toBe(1);
+    Event::assertDispatched(SyncChanged::class, fn (SyncChanged $event) => $event->userIds === [(string) $user->id] && $event->groups === ['project:12', 'project:9']);
+});
+
+it('catches up on the changes that committed while its connection was down', function () {
+    Event::fake([SyncChanged::class]);
+    $user = member('first', ['project:12']);
+    $pile = nudgePile(12);
+    $nudger = listening();
+
+    DB::statement('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = ?', [PostgresChangeFeed::APPLICATION]);
+    DB::statement("UPDATE piles SET notes = 'while it was down' WHERE id = ?", [$pile->id]);
+    $missed = newestVersion();
+
+    expect(fn () => $nudger->turn(1000))->toThrow(PDOException::class);
+    Event::assertNotDispatched(SyncChanged::class);
+
+    expect($nudger->turn(1000))->toBe(1);
+    Event::assertDispatched(SyncChanged::class, fn (SyncChanged $event) => $event->userIds === [(string) $user->id] && $event->cursor === $missed);
+});
+
+// The nudge probe of plan L7: 20 commits in project:12, which 200 users hold, each timed from
+// the commit's return to the broadcast leaving the nudger. Fails above 500 ms at p95.
+it('broadcasts a change that 200 users see within 500 ms of its commit at p95', function () {
+    $broadcasts = recordBroadcasts();
+
+    foreach (range(1, 200) as $n) {
+        member("crew{$n}", ['project:12']);
+    }
+
+    $pile = nudgePile(12);
+    $nudger = listening();
+    $timings = [];
+
+    foreach (range(1, 20) as $run) {
+        DB::statement('UPDATE piles SET notes = ? WHERE id = ?', ["run {$run}", $pile->id]);
+        $committed = hrtime(true);
+        $nudger->turn(1000);
+        $timings[] = (end($broadcasts->sent)['at'] - $committed) / 1e6;
+    }
+
+    sort($timings);
+    $p95 = $timings[(int) ceil(0.95 * count($timings)) - 1];
+    fwrite(STDOUT, sprintf("\n  20 commits seen by 200 users, commit to broadcast: p50 %.1f ms, p95 %.1f ms, max %.1f ms\n", $timings[9], $p95, $timings[19]));
+
+    expect($broadcasts->sent)->toHaveCount(20)
+        ->and(array_map(fn ($sent) => count($sent['channels']), $broadcasts->sent))->each->toBe(200)
+        ->and($p95)->toBeLessThan(500.0);
+});

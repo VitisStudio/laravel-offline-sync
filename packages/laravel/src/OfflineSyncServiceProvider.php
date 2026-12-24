@@ -2,12 +2,14 @@
 
 namespace VitisStudio\OfflineSync;
 
+use Illuminate\Broadcasting\BroadcastManager;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\ServiceProvider;
 use LogicException;
 use VitisStudio\OfflineSync\Console\CheckCommand;
 use VitisStudio\OfflineSync\Console\InstallCommand;
 use VitisStudio\OfflineSync\Console\MakeSyncFieldsCommand;
+use VitisStudio\OfflineSync\Console\NudgeCommand;
 use VitisStudio\OfflineSync\Console\PruneCommand;
 use VitisStudio\OfflineSync\Groups\SyncGroupResolver;
 
@@ -32,13 +34,14 @@ class OfflineSyncServiceProvider extends ServiceProvider
 
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->loadRoutesFrom(__DIR__.'/../routes/sync.php');
+        $this->callAfterResolving(BroadcastManager::class, fn () => require __DIR__.'/../routes/channels.php');
 
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 __DIR__.'/../config/offline-sync.php' => config_path('offline-sync.php'),
             ], 'offline-sync-config');
 
-            $this->commands([CheckCommand::class, InstallCommand::class, MakeSyncFieldsCommand::class, PruneCommand::class]);
+            $this->commands([CheckCommand::class, InstallCommand::class, MakeSyncFieldsCommand::class, NudgeCommand::class, PruneCommand::class]);
         }
 
         $this->callAfterResolving(Schedule::class, fn (Schedule $schedule) => $schedule->command('sync:prune')->daily());

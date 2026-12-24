@@ -4,6 +4,9 @@ namespace VitisStudio\OfflineSync\Drivers;
 
 use Closure;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\ConnectionFactory;
+use VitisStudio\OfflineSync\Nudge\ChangeFeed;
+use VitisStudio\OfflineSync\Nudge\PostgresChangeFeed;
 use VitisStudio\OfflineSync\Protocol;
 
 /**
@@ -29,6 +32,7 @@ final readonly class PostgresDriver implements SyncDriver
             DROP FUNCTION IF EXISTS sync_refuse_truncate();
             DROP TABLE IF EXISTS sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
             DROP FUNCTION IF EXISTS sync_commands_sync_log();
+            DROP FUNCTION IF EXISTS sync_user_groups_notify();
             SQL;
     }
 
@@ -152,6 +156,14 @@ final readonly class PostgresDriver implements SyncDriver
 
             return $callback();
         });
+    }
+
+    /** A connection of its own, because LISTEN holds a session that the app's queries must not share. */
+    public function changeFeed(): ChangeFeed
+    {
+        $connection = app(ConnectionFactory::class)->make([...$this->db->getConfig(), 'application_name' => PostgresChangeFeed::APPLICATION], $this->db->getName());
+
+        return new PostgresChangeFeed($connection->getPdo());
     }
 
     /**

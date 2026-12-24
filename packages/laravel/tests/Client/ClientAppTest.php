@@ -2,6 +2,7 @@
 
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
@@ -23,7 +24,7 @@ it('migrates on SQLite without the sync migrations', function () {
 });
 
 it('registers no sync commands', function () {
-    expect(array_keys(Artisan::all()))->not->toContain('sync:install', 'sync:check', 'make:sync-fields', 'sync:prune');
+    expect(array_keys(Artisan::all()))->not->toContain('sync:install', 'sync:check', 'make:sync-fields', 'sync:prune', 'sync:nudge');
 });
 
 it('schedules no prune', function () {
@@ -32,4 +33,8 @@ it('schedules no prune', function () {
 
 it('still boots a model that declares its synced fields', function () {
     expect((new Pile)->syncFields())->each->toBeInstanceOf(FieldPolicy::class);
+});
+
+it('authorizes no sync channel', function () {
+    expect(Broadcast::driver()->getChannels()->keys()->all())->toBe([]);
 });
