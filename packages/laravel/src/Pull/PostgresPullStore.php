@@ -31,8 +31,8 @@ final class PostgresPullStore
                 SELECT
                     coalesce(max(greatest(joined_version, left_version)), 0) AS newest,
                     coalesce(array_agg(group_key) FILTER (WHERE left_version IS NULL), '{}') AS current_groups,
-                    coalesce(array_agg(group_key ORDER BY group_key) FILTER (WHERE left_version IS NULL AND joined_version > ?::bigint), '{}') AS joined,
-                    coalesce(array_agg(group_key ORDER BY group_key) FILTER (WHERE left_version > ?::bigint), '{}') AS left_groups
+                    coalesce(array_agg(group_key ORDER BY group_key COLLATE "C") FILTER (WHERE left_version IS NULL AND joined_version > ?::bigint), '{}') AS joined,
+                    coalesce(array_agg(group_key ORDER BY group_key COLLATE "C") FILTER (WHERE left_version > ?::bigint), '{}') AS left_groups
                 FROM sync_user_groups
                 WHERE user_id = ?
             ), listed AS (
@@ -95,11 +95,16 @@ final class PostgresPullStore
         return $versions;
     }
 
-    /** @return list<string> */
+    /**
+     * In byte order, as PHP's sort() orders the resolver's answer, so an unchanged answer
+     * compares equal whatever the database's collation.
+     *
+     * @return list<string>
+     */
     public function currentGroups(string $userId): array
     {
         return array_column(DB::select(
-            'SELECT group_key FROM sync_user_groups WHERE user_id = ? AND left_version IS NULL ORDER BY group_key',
+            'SELECT group_key FROM sync_user_groups WHERE user_id = ? AND left_version IS NULL ORDER BY group_key COLLATE "C"',
             [$userId],
         ), 'group_key');
     }
