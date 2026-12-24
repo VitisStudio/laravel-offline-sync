@@ -16,7 +16,7 @@ use laravel::time::Timestamp;
 use laravel::{Application, db::AssertSqlSafe};
 use laravel_offline_sync::{
     FieldPolicy, OfflineSyncServiceProvider, PullPipe, RegistersSyncModels as _, SYNC_TABLES_SQL,
-    SyncField, SyncGroup, SyncGroupResolver, Synced,
+    SyncField, SyncGroup, SyncGroupResolver, SyncModels, Synced,
 };
 use serde_json::Value;
 
@@ -180,7 +180,15 @@ fn database_url(database: &str) -> String {
     format!("{server}/{database}")
 }
 
-fn configure(database_url: String, base_path: &str) -> Application {
+/// The synced models of the pull and trigger tests.
+fn fixture_models(models: &mut SyncModels) {
+    models
+        .add::<Pile>()
+        .add::<PilePhoto>()
+        .pull_pipe::<Pile, HiddenFromTwo>();
+}
+
+fn configure(database_url: String, base_path: &str, models: fn(&mut SyncModels)) -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -190,11 +198,8 @@ fn configure(database_url: String, base_path: &str) -> Application {
         .with_providers(|providers| {
             providers.add(OfflineSyncServiceProvider);
         })
-        .with_services(|app| {
-            app.sync_models()
-                .add::<Pile>()
-                .add::<PilePhoto>()
-                .pull_pipe::<Pile, HiddenFromTwo>();
+        .with_services(move |app| {
+            models(app.sync_models());
             app.discover(env!("CARGO_CRATE_NAME"));
         })
         .with_routing(|routing, _| {
@@ -210,8 +215,13 @@ fn configure(database_url: String, base_path: &str) -> Application {
 /// An app on a new, empty database named after the test, and a base path of its own, for the
 /// migrations `make:sync-fields` writes.
 pub async fn app(name: &str) -> (Application, tempfile_dir::Dir) {
+    app_with(name, fixture_models).await
+}
+
+/// [`app`] with other synced models.
+pub async fn app_with(name: &str, models: fn(&mut SyncModels)) -> (Application, tempfile_dir::Dir) {
     let database = format!("offline_sync_{name}");
-    let server = configure(database_url("postgres"), ".");
+    let server = configure(database_url("postgres"), ".", models);
     server
         .scope(async || -> laravel::Result<()> {
             db::default_connection()?
@@ -231,7 +241,7 @@ pub async fn app(name: &str) -> (Application, tempfile_dir::Dir) {
 
     let dir = tempfile_dir::Dir::new(name);
 
-    (configure(database_url(&database), dir.path()), dir)
+    (configure(database_url(&database), dir.path(), models), dir)
 }
 
 /// The sync tables and the fixture tables, without their triggers.
