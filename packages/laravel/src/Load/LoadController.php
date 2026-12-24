@@ -9,13 +9,13 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 use VitisStudio\OfflineSync\Bootstrap\RowStream;
 use VitisStudio\OfflineSync\Groups\UserGroups;
 use VitisStudio\OfflineSync\Protocol;
-use VitisStudio\OfflineSync\Pull\PostgresPullStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
 use VitisStudio\OfflineSync\Pull\SyncModels;
 
 /** POST /sync/load: the rows of Lazy, Partial and OnRequest models by index key, as a line stream. */
 final class LoadController
 {
-    public function __invoke(Request $request, UserGroups $userGroups, PostgresPullStore $store, RowStream $stream): JsonResponse|StreamedResponse
+    public function __invoke(Request $request, UserGroups $userGroups, PullStore $store, RowStream $stream): JsonResponse|StreamedResponse
     {
         $schema = Protocol::queryInteger($request->query('schema'));
 

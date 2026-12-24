@@ -17,7 +17,7 @@ final class VisibleRecords
 
     public function __construct(
         private readonly PullPipes $pipes,
-        private readonly PostgresPullStore $store,
+        private readonly PullStore $store,
     ) {}
 
     /**

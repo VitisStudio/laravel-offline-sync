@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
  * Every Postgres-specific statement of the pull and of the user's groups, in one place, so that
  * another database driver can replace this class without touching the pull itself.
  */
-final class PostgresPullStore
+final class PostgresPullStore implements PullStore
 {
     /** Ids per query, well under Postgres's limit of 65,535 bound parameters. */
     private const int CHUNK = 1000;
@@ -21,9 +21,12 @@ final class PostgresPullStore
      * versions before their transactions commit. A cursor below the newest prune's watermark may
      * have missed a deleted change, so it resets, and no other cursor does.
      *
+     * The user's groups come from the same snapshot, so $groups goes unused here.
+     *
+     * @param  list<string>  $groups
      * @param  list<string>  $tables  Only changes to these tables are listed.
      */
-    public function read(int $cursor, string $userId, array $tables): ChangeWindow
+    public function read(int $cursor, string $userId, array $groups, array $tables): ChangeWindow
     {
         $rows = DB::select(<<<'SQL'
             WITH bounds AS (

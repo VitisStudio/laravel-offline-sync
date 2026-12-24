@@ -12,7 +12,7 @@ use VitisStudio\OfflineSync\Protocol;
 /** GET /sync/pull: every change after the cursor in the user's sync groups. */
 final class PullController
 {
-    public function __invoke(Request $request, UserGroups $userGroups, PostgresPullStore $store, VisibleRecords $records, CommandRows $commands): JsonResponse
+    public function __invoke(Request $request, UserGroups $userGroups, PullStore $store, VisibleRecords $records, CommandRows $commands): JsonResponse
     {
         $cursor = Protocol::queryInteger($request->query('cursor'));
         $schema = Protocol::queryInteger($request->query('schema'));
@@ -29,7 +29,7 @@ final class PullController
         $user = $request->user();
         $userId = (string) $user->getAuthIdentifier();
         $groups = $userGroups->refresh($user);
-        $window = $store->read($cursor, $userId, [...$models->tables(), CommandRows::TABLE]);
+        $window = $store->read($cursor, $userId, $groups, [...$models->tables(), CommandRows::TABLE]);
 
         if ($window->reset) {
             return self::respond($window->cursor, true, [], [], []);

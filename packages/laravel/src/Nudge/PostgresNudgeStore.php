@@ -9,7 +9,7 @@ use VitisStudio\OfflineSync\Events\SyncChanged;
  * Every Postgres-specific statement of the nudges, in one place, so that another database driver
  * can replace this class without touching the listener.
  */
-final class PostgresNudgeStore
+final class PostgresNudgeStore implements NudgeStore
 {
     /** The newest version of the log and of every user's groups. */
     public function head(): int

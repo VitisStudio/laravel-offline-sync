@@ -5,9 +5,17 @@ namespace VitisStudio\OfflineSync\Drivers;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
+use VitisStudio\OfflineSync\Commands\CommandStore;
+use VitisStudio\OfflineSync\Commands\PostgresCommandStore;
 use VitisStudio\OfflineSync\Nudge\ChangeFeed;
+use VitisStudio\OfflineSync\Nudge\NudgeStore;
 use VitisStudio\OfflineSync\Nudge\PostgresChangeFeed;
+use VitisStudio\OfflineSync\Nudge\PostgresNudgeStore;
 use VitisStudio\OfflineSync\Protocol;
+use VitisStudio\OfflineSync\Pull\PostgresPullStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
+use VitisStudio\OfflineSync\Push\PostgresPushStore;
+use VitisStudio\OfflineSync\Push\PushStore;
 
 /**
  * Logs each synced table through a deferred constraint trigger. The trigger runs at commit,
@@ -164,6 +172,26 @@ final readonly class PostgresDriver implements SyncDriver
         $connection = app(ConnectionFactory::class)->make([...$this->db->getConfig(), 'application_name' => PostgresChangeFeed::APPLICATION], $this->db->getName());
 
         return new PostgresChangeFeed($connection->getPdo());
+    }
+
+    public function pullStore(): PullStore
+    {
+        return new PostgresPullStore;
+    }
+
+    public function pushStore(): PushStore
+    {
+        return new PostgresPushStore;
+    }
+
+    public function nudgeStore(): NudgeStore
+    {
+        return new PostgresNudgeStore;
+    }
+
+    public function commandStore(): CommandStore
+    {
+        return new PostgresCommandStore;
     }
 
     /**

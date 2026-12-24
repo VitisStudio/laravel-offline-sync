@@ -11,7 +11,7 @@ use VitisStudio\OfflineSync\Pull\PostgresPullStore;
  * Every Postgres-specific statement of the commands lane, in one place, so that another database
  * driver can replace this class without touching the lane itself.
  */
-final class PostgresCommandStore
+final class PostgresCommandStore implements CommandStore
 {
     /** Rows per statement, well under Postgres's limit of 65,535 bound parameters. */
     private const int CHUNK = 1000;

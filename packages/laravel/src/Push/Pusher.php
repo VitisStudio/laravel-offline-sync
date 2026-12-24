@@ -20,7 +20,7 @@ use VitisStudio\OfflineSync\Pipes\Pull\PullPipes;
 use VitisStudio\OfflineSync\Pipes\Push\PushPipes;
 use VitisStudio\OfflineSync\Pipes\Push\PushRecord;
 use VitisStudio\OfflineSync\Pipes\Push\PushRefusal;
-use VitisStudio\OfflineSync\Pull\PostgresPullStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
 use VitisStudio\OfflineSync\Pull\SyncModel;
 use VitisStudio\OfflineSync\Pull\SyncModels;
 
@@ -37,8 +37,8 @@ final class Pusher
     public function __construct(
         private readonly PullPipes $pullPipes,
         private readonly PushPipes $pushPipes,
-        private readonly PostgresPullStore $pullStore,
-        private readonly PostgresPushStore $store,
+        private readonly PullStore $pullStore,
+        private readonly PushStore $store,
         private readonly CommandRunner $commands,
     ) {}
 
@@ -48,7 +48,7 @@ final class Pusher
      */
     public function push(Authenticatable $user, array $groups, SyncModels $models, PushRequest $push): array
     {
-        return DB::transaction(function () use ($user, $groups, $models, $push) {
+        return $this->store->transaction(function () use ($user, $groups, $models, $push) {
             $stored = $this->store->stored($this->keys($push->changes));
             [$rows, $existing, $versions] = $this->lock($user, $groups, $models, $push->changes);
             $drafts = [];
@@ -92,7 +92,8 @@ final class Pusher
     /**
      * Locks every pushed row that the user can see, in key order, so two pushes lock shared rows
      * in the same order. A field's version changes only in a transaction that writes its row,
-     * so the versions read after the lock hold until the commit.
+     * and every write that committed before the lock has its versions once rowsLocked() returns,
+     * so the versions read after it hold until the commit.
      *
      * @param  list<string>  $groups
      * @param  list<PushedChange>  $changes
@@ -130,7 +131,11 @@ final class Pusher
                     $existing[$table][(string) $id] = true;
                 }
             }
+        }
 
+        $this->store->rowsLocked();
+
+        foreach (array_intersect_key($ids, array_flip($models->tables())) as $table => $tableIds) {
             $versions[$table] = $this->pullStore->fieldVersions($table, array_map('strval', array_keys($rows[$table] ?? [])));
         }
 

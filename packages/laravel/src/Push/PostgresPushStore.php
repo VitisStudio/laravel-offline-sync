@@ -2,6 +2,7 @@
 
 namespace VitisStudio\OfflineSync\Push;
 
+use Closure;
 use Illuminate\Support\Facades\DB;
 use VitisStudio\OfflineSync\Protocol;
 use VitisStudio\OfflineSync\Pull\PostgresPullStore;
@@ -10,10 +11,15 @@ use VitisStudio\OfflineSync\Pull\PostgresPullStore;
  * Every Postgres-specific statement of the push, in one place, so that another database driver
  * can replace this class without touching the push itself.
  */
-final class PostgresPushStore
+final class PostgresPushStore implements PushStore
 {
     /** Rows per insert, well under Postgres's limit of 65,535 bound parameters. */
     private const int CHUNK = 1000;
+
+    public function transaction(Closure $callback): mixed
+    {
+        return DB::transaction($callback);
+    }
 
     /**
      * The stored result of each key that sync_mutations holds, by OutcomeKey::id().
@@ -88,6 +94,9 @@ final class PostgresPushStore
             ], $chunk));
         }
     }
+
+    /** Postgres versions a write at its commit, so a locked row's field versions are already current. */
+    public function rowsLocked(): void {}
 
     /**
      * Runs the log triggers that the transaction's writes queued, now instead of at commit, and
