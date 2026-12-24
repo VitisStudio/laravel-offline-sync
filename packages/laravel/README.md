@@ -1,6 +1,6 @@
 # laravel-offline-sync
 
-The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables and nothing else.
+The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, and serves `GET /sync/pull`.
 
 Version 1 supports Postgres 16 only.
 
@@ -11,7 +11,55 @@ composer require vitisstudio/laravel-offline-sync
 php artisan sync:install
 ```
 
-`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the five sync tables that `protocol/sql/sync_tables.sql` defines. Running it again changes nothing.
+`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the five sync tables that `protocol/sql/sync_tables.sql` defines. Running it again changes nothing. On a connection that is not Postgres, it stops with `UnsupportedDatabase` before it creates anything.
+
+## Synced models
+
+A synced model uses `Syncable` and declares its synced fields and its sync groups.
+
+```php
+use VitisStudio\OfflineSync\Concerns\Syncable;
+use VitisStudio\OfflineSync\Enums\FieldPolicy;
+
+class Pile extends Model
+{
+    use HasUlids;
+    use Syncable;
+
+    protected array $sync = [
+        'status' => FieldPolicy::LastWriterWins,
+        'hours' => FieldPolicy::Reject,
+    ];
+
+    protected array $syncGroups = [
+        'company' => 'company_id',
+        'project' => 'project_id',
+    ];
+}
+```
+
+Each `$syncGroups` entry maps a group name to a column of the row, giving groups such as `company:7`. A value that is not a plain column name is a SQL expression over `NEW`, for a row that reaches its group only through a parent: `'project' => '(SELECT project_id FROM piles WHERE id = NEW.pile_id)'`. A list entry, such as `'public'`, is a literal group.
+
+Then generate and run the table's migration:
+
+```sh
+php artisan make:sync-fields Pile
+php artisan migrate
+```
+
+The migration adds `deleted_at` when the table lacks it and installs the table's sync trigger, which `protocol/protocol.md` describes under "Triggers write the log at commit". Run `make:sync-fields` again whenever `$sync` or `$syncGroups` changes. It writes a migration only when the trigger is missing or stale, and that migration's `down()` restores the trigger it replaced. The pull and `sync:check` refuse a configured model whose trigger is not current.
+
+## What gets logged
+
+Postgres writes the log, so every write to a synced table reaches `sync_changes` at commit: `save()`, `saveQuietly()`, `delete()`, `deleteQuietly()`, `Model::insert()`, `upsert()`, query builder `update()` and `delete()`, and raw SQL. No wrapper or helper is needed. A rolled-back transaction logs nothing.
+
+- `TRUNCATE` of a synced table fails, because it would skip the log. Delete the rows instead. A test suite that resets its tables with `TRUNCATE`, such as one that uses `DatabaseTruncation`, can run the reset with `SET session_replication_role = replica`, as this package's tests do.
+- `SET CONSTRAINTS ALL IMMEDIATE` is not supported. It fires the sync triggers early, which keeps the log correct but lets writers deadlock.
+- `OfflineSync::transaction()` runs a callback in a transaction that takes the sync lock first. Only a write that draws a version without a synced table needs it, such as the package's own group changes. Inside it, take no row lock on a synced table.
+
+## Database drivers
+
+Everything database-specific about the log sits behind `VitisStudio\OfflineSync\Drivers\SyncDriver`, chosen by the connection's driver name through `OfflineSync::driver()`. `PostgresDriver` is the only driver. A driver owns the shared install SQL, each table's trigger DDL and its state, a stored row's groups, the groups column type and its overlap condition, and the version-ordered transaction. The app's writes never call the driver, so the driver alone decides when a change gets its version.
 
 ## Tests
 

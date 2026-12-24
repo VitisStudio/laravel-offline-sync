@@ -312,7 +312,7 @@ Every synced record belongs to one or more sync groups. The model computes them 
 
 - An app supplies a group resolver that returns the groups a user may see.
 - The reserved group `public` holds the records of models that are configured as public. Every user holds `public`.
-- Every `sync_changes` row stores the groups of the record that it changed. A record that moves to another group logs both its old and its new groups.
+- Every `sync_changes` row stores the groups of the record that it changed. A record that moves to another group logs two rows in this order: one with its old groups, so the clients that held it list it, then one with its new groups. A record's newest row therefore always holds its current groups.
 - The server stores each user's groups in `sync_user_groups`, one row for each user and group.
 
 The server recomputes a user's groups at the start of each pull and each bootstrap, and when the app reports a change in the user's access. When the resolver's answer differs from the stored rows, the server writes the difference in a transaction that takes the advisory lock first.
@@ -350,15 +350,65 @@ A device that receives the event runs a normal pull.
 
 A database sequence gives out numbers before a transaction commits. When a write takes version 101 and commits after a pull has already seen version 102, a cursor at 102 skips version 101. Two rules prevent the skip.
 
-### The advisory lock comes first
+### Triggers write the log at commit
 
-Every transaction that writes synced data runs this statement first, before any row lock:
+The database writes the log, not the app. Each synced table has a trigger that fires for every row that an `INSERT`, `UPDATE`, or `DELETE` writes, whatever made the write: the app's models, a bulk query, an upsert, a migration, or SQL typed by hand. No write to a synced table can skip `sync_changes`.
+
+The trigger is a deferred constraint trigger, so it runs at commit, after the transaction has taken every row lock it will take. Its function runs this statement first, and only then draws the version from `sync_version_seq`:
 
 ```sql
 SELECT pg_advisory_xact_lock(8027216031979037473);
 ```
 
-The key `8027216031979037473` is the ASCII bytes of `offsync!` read as a big-endian signed 64-bit integer. Pushes, app writes, bulk writes, commands, and group changes all take the lock. Writes to synced tables therefore run one at a time, and version order equals commit order. Every writer takes the locks in the same order, so writers wait in a queue and never deadlock.
+The key `8027216031979037473` is the ASCII bytes of `offsync!` read as a big-endian signed 64-bit integer. The lock is held from the first synced row's trigger to the end of the commit, so commits that wrote synced rows draw versions one at a time, and version order equals commit order. A transaction that rolls back never reaches its triggers, so it logs nothing and draws no version.
+
+A transaction that takes a version without a synced table, such as a change to a user's groups, runs the lock statement as its first statement and then calls `nextval('sync_version_seq')`. It must take no row lock on a synced table, because a committing writer holds those row locks while it waits for the sync lock.
+
+The shared functions live in [`sql/sync_tables.sql`](sql/sync_tables.sql).
+
+- `sync_log_change(table, record_id, op, groups, fields)` takes the lock, appends one `sync_changes` row, and sets each listed field's `sync_field_versions` row to the new version. It drops a null group and keeps a repeated group once. A row with no groups fails the commit.
+- `sync_log_update(table, record_id, was_deleted, is_deleted, old_groups, new_groups, fields)` logs an update. Setting `deleted_at` logs a `delete`. A moved row logs its old groups first, as described in Sync groups. An update that changes no synced field, no group, and not `deleted_at`, such as a touch of `updated_at`, logs nothing.
+- `sync_refuse_truncate()` refuses `TRUNCATE` on a synced table, because `TRUNCATE` fires no row trigger.
+
+Each synced table gets two functions and two triggers, which a server generates from the model's synced fields and groups. For a `piles` table with groups `company:<company_id>` and `project:<project_id>`:
+
+```sql
+CREATE FUNCTION piles_sync_groups(new piles) RETURNS text[] LANGUAGE sql STABLE AS $$
+SELECT ARRAY['company:' || new.company_id, 'project:' || new.project_id]::text[]
+$$;
+
+CREATE FUNCTION piles_sync_log() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF TG_OP = 'INSERT' THEN
+		PERFORM sync_log_change('piles', NEW.id::text, 'create', piles_sync_groups(NEW), ARRAY['project_id', 'status']::text[]);
+	ELSIF TG_OP = 'DELETE' THEN
+		PERFORM sync_log_change('piles', OLD.id::text, 'delete', piles_sync_groups(OLD), '{}');
+	ELSE
+		PERFORM sync_log_update('piles', NEW.id::text, OLD.deleted_at IS NOT NULL, NEW.deleted_at IS NOT NULL,
+			piles_sync_groups(OLD), piles_sync_groups(NEW), array_remove(ARRAY[
+				CASE WHEN NEW.project_id IS DISTINCT FROM OLD.project_id THEN 'project_id' END,
+				CASE WHEN NEW.status IS DISTINCT FROM OLD.status THEN 'status' END
+			]::text[], NULL));
+	END IF;
+
+	RETURN NULL;
+END
+$$;
+
+CREATE CONSTRAINT TRIGGER piles_sync AFTER INSERT OR UPDATE OR DELETE ON piles
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION piles_sync_log();
+
+CREATE TRIGGER piles_sync_truncate BEFORE TRUNCATE ON piles FOR EACH STATEMENT EXECUTE FUNCTION sync_refuse_truncate();
+```
+
+A group may also be a SQL expression over `NEW`, for a record that reaches its group only through a parent, such as `'project:' || (SELECT project_id FROM installs WHERE id = NEW.install_id)`.
+
+Each `sync_changes` row stores the `pg_current_xact_id()` of the transaction that wrote it in `xact_id`. A push handler reads its own versions back by that id after the commit.
+
+Two things defeat the design, and a server does not support them:
+
+- `SET CONSTRAINTS ALL IMMEDIATE`, or the same for a sync trigger, fires the triggers at the end of each statement. Version order still equals commit order, but the transaction then holds the sync lock while it takes more row locks, so writers can deadlock, and Postgres aborts one of them.
+- `session_replication_role = replica`, or `ALTER TABLE ... DISABLE TRIGGER`, turns the triggers off, so writes skip the log. Use them only to restore a database or reset a test one.
 
 ### A pull reads in one statement
 
@@ -429,13 +479,13 @@ The protocol fixes these tables, so every server creates the same ones. [`sql/sy
 
 | Table | Holds | Key |
 | --- | --- | --- |
-| `sync_changes` | The version log. One row for each written record, with the record's groups in a `text[]` column under a GIN index. | `version`, from `sync_version_seq` |
+| `sync_changes` | The version log. One row for each written record, with the record's groups in a `text[]` column under a GIN index, and the writing transaction's id in `xact_id`. | `version`, from `sync_version_seq` |
 | `sync_field_versions` | The version that last wrote each field of each record. | `table_name`, `record_id`, `field` |
 | `sync_mutations` | Every outcome, with its result as sent on the wire. | Unique index on the outcome key, `NULLS NOT DISTINCT` |
 | `sync_commands` | Commands, their status, and their results. | `id`, and unique `device_id`, `seq` |
 | `sync_user_groups` | Each user's groups, with the version at which the user joined or left each group. | `user_id`, `group_key` |
 
-Each synced app table has a string `id` primary key and a nullable `deleted_at` timestamp. A delete is a soft delete, so the server can tell `deleted_on_server` from `out_of_scope`.
+Each synced app table has a string `id` primary key, a nullable `deleted_at` timestamp, and the triggers that the section The cursor never skips a change describes. A delete is a soft delete, so the server can tell `deleted_on_server` from `out_of_scope`.
 
 ## Enums
 
