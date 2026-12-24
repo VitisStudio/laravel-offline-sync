@@ -168,10 +168,12 @@ jobs:
         run: cargo fmt --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Run the tests
-        run: cargo test --locked
+        run: cargo test --all-features --locked
 
       - name: Run migrate in the test app on an empty database
         run: |
@@ -246,7 +248,7 @@ jobs:
       - name: Start the test build
         working-directory: crates/laravel-rust
         run: |
-          cargo build --locked --example test_app
+          cargo build --locked --example test_app --features test-build
           target/debug/examples/test_app migrate --force
           nohup target/debug/examples/test_app > "$RUNNER_TEMP/serve.log" 2>&1 &
           for _ in $(seq 50); do
@@ -263,6 +265,39 @@ jobs:
       - name: Show the server log
         if: failure()
         run: cat "$RUNNER_TEMP/serve.log"
+
+  # A release build without the test-build feature has no seeding routes, whatever its flag says.
+  rust-release:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        working-directory: crates/laravel-rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/laravel-rust
+
+      - name: Build the test app for release, without test-build
+        run: cargo build --release --locked --example test_app
+
+      - name: Check that it serves no /_sync-test route
+        env:
+          OFFLINE_SYNC_TEST_BUILD: "true"
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/sync
+        run: |
+          target/release/examples/test_app route:list | tee "$RUNNER_TEMP/routes.txt"
+          grep -q '/sync/pull' "$RUNNER_TEMP/routes.txt" || { echo "route:list shows no sync routes"; exit 1; }
+          if grep -q '_sync-test' "$RUNNER_TEMP/routes.txt"; then echo "the release build serves /_sync-test routes"; exit 1; fi
+          if grep -aq '/_sync-test/' target/release/examples/test_app; then echo "the release binary holds a /_sync-test path"; exit 1; fi
+          echo "No /_sync-test route in the release build, with OFFLINE_SYNC_TEST_BUILD=true."
 
   # The MySQL driver's own tests and probes. The Postgres job above skips them.
   laravel-mysql:
