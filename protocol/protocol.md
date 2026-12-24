@@ -403,11 +403,11 @@ CREATE TRIGGER piles_sync_truncate BEFORE TRUNCATE ON piles FOR EACH STATEMENT E
 
 A group may also be a SQL expression over `NEW`, for a record that reaches its group only through a parent, such as `'project:' || (SELECT project_id FROM installs WHERE id = NEW.install_id)`.
 
-Each `sync_changes` row stores the `pg_current_xact_id()` of the transaction that wrote it in `xact_id`. A push handler reads its own versions back by that id after the commit.
+Each `sync_changes` row stores the `pg_current_xact_id()` of the transaction that wrote it in `xact_id`. A push handler reads its own versions back by that id. It does that inside its own transaction: after its last write to a synced table it runs `SET CONSTRAINTS ALL IMMEDIATE`, which fires the queued triggers and takes the sync lock, then reads its versions and stores its outcomes in `sync_mutations` before it commits. This is safe because the push takes no row lock on a synced table after that point.
 
 Two things defeat the design, and a server does not support them:
 
-- `SET CONSTRAINTS ALL IMMEDIATE`, or the same for a sync trigger, fires the triggers at the end of each statement. Version order still equals commit order, but the transaction then holds the sync lock while it takes more row locks, so writers can deadlock, and Postgres aborts one of them.
+- `SET CONSTRAINTS ALL IMMEDIATE`, or the same for a sync trigger, fires the triggers at the end of each statement. Version order still equals commit order, but a transaction that then takes more row locks holds the sync lock while it waits, so writers can deadlock, and Postgres aborts one of them. App code must not do this. The push handler does it only after its last row lock, as described above.
 - `session_replication_role = replica`, or `ALTER TABLE ... DISABLE TRIGGER`, turns the triggers off, so writes skip the log. Use them only to restore a database or reset a test one.
 
 ### A pull reads in one statement

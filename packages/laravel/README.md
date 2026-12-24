@@ -54,7 +54,7 @@ The migration adds `deleted_at` when the table lacks it and installs the table's
 Postgres writes the log, so every write to a synced table reaches `sync_changes` at commit: `save()`, `saveQuietly()`, `delete()`, `deleteQuietly()`, `Model::insert()`, `upsert()`, query builder `update()` and `delete()`, and raw SQL. No wrapper or helper is needed. A rolled-back transaction logs nothing.
 
 - `TRUNCATE` of a synced table fails, because it would skip the log. Delete the rows instead. A test suite that resets its tables with `TRUNCATE`, such as one that uses `DatabaseTruncation`, can run the reset with `SET session_replication_role = replica`, as this package's tests do.
-- `SET CONSTRAINTS ALL IMMEDIATE` is not supported. It fires the sync triggers early, which keeps the log correct but lets writers deadlock.
+- `SET CONSTRAINTS ALL IMMEDIATE` is not supported in app code. It fires the sync triggers early, which keeps the log correct but lets writers deadlock. The push endpoint uses it only after its last row lock, to read its own versions before it commits.
 - `OfflineSync::transaction()` runs a callback in a transaction that takes the sync lock first. Only a write that draws a version without a synced table needs it, such as the package's own group changes. Inside it, take no row lock on a synced table.
 
 ## Database drivers
