@@ -60,6 +60,7 @@ jobs:
       OFFLINE_SYNC_TEST_BUILD: "true"
       XDEBUG_MODE: "off"
       SYNC_BASE_URL: http://127.0.0.1:8000
+      HOLD_TRACE: /tmp/hold-trace.log
     steps:
       - uses: actions/checkout@v4
 
@@ -86,6 +87,19 @@ jobs:
           done
           cat "$RUNNER_TEMP/serve.log"
           exit 1
+
+      - name: TEMP repeat the held scenario
+        working-directory: conformance
+        continue-on-error: true
+        run: |
+          nproc
+          fails=0
+          for i in $(seq 10); do
+            echo "=== try $i" >> /tmp/hold-trace.log
+            vendor/bin/pest --testsuite=scenarios --colors=never --filter='never skips' > /tmp/try.log 2>&1 || { fails=$((fails+1)); tail -15 /tmp/try.log; }
+          done
+          echo "held scenario failed $fails of 10"
+          cat /tmp/hold-trace.log
 
       - name: Run the suite
         working-directory: conformance
