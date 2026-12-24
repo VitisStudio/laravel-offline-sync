@@ -1,0 +1,509 @@
+# Offline sync protocol
+
+Protocol version 1. This document is the source of truth for every server and client of offline sync. A behaviour that is not in this document is not part of the protocol.
+
+The JSON Schemas in [`schemas/`](schemas/) describe every request and response. The payloads in [`examples/`](examples/) are valid against those schemas, and [`scripts/validate-examples`](scripts/validate-examples) checks them. The DDL for the sync tables is in [`sql/sync_tables.sql`](sql/sync_tables.sql).
+
+The format is modelled on the WatermelonDB sync format, but it is not compatible with it.
+
+## Conventions
+
+| Item | Rule |
+| --- | --- |
+| Encoding | Request and response bodies are UTF-8 JSON with `Content-Type: application/json`. Streamed responses use `Content-Type: application/x-ndjson`. |
+| Record id | A string of 1 to 255 characters. The client chooses the id of a record that it creates. Use a ULID. |
+| Table name, field name | Lowercase ASCII that matches `^[a-z][a-z0-9_]*$`. A table name is the server's table name. |
+| Version | A non-negative JSON integer no greater than 2^53 - 1. All versions come from one global counter, the Postgres sequence `sync_version_seq`. |
+| Cursor | A version. A client with cursor `N` has every change up to and including version `N` in its groups. A client that has never synced has cursor `0`. |
+| Group key | A non-empty string with no comma and no whitespace, by convention `<kind>:<id>`, such as `project:12`. |
+| Schema version | A positive integer that names the version of the app's synced models. Every request sends it as the `schema` query parameter. |
+| Auth | The app chooses the HTTP middleware that authenticates a request. Every request acts as one user. |
+| Device id | A string that the client generates once and keeps. A push sends it as `device`. |
+
+### Status codes
+
+A request fails as a whole only for the reasons in this table. A refused field, record, or command is not a failure, and the response is 2xx. The body of a failed request matches [`error-response.json`](schemas/error-response.json).
+
+| Status | Cause | Client action |
+| --- | --- | --- |
+| 401 | The request is not authenticated. | Pause sync until the user signs in. |
+| 409 | The server does not support the `schema` version. | Stop sync until the app updates. |
+| 422 | The request does not match its schema, or a value is not a wire value of its enum. | Report a client bug. |
+| 5xx, timeout | Infrastructure error, such as a database outage. | Retry with backoff. |
+
+## Endpoints
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `GET /sync/pull` | [`pull-request.json`](schemas/pull-request.json), query parameters | [`pull-response.json`](schemas/pull-response.json) |
+| `POST /sync/push` | `schema` query parameter, body [`push-request.json`](schemas/push-request.json) | [`push-response.json`](schemas/push-response.json) |
+| `GET /sync/bootstrap` | [`bootstrap-request.json`](schemas/bootstrap-request.json), query parameters | Stream of [`stream-line.json`](schemas/stream-line.json) lines |
+| `POST /sync/load` | `schema` query parameter, body [`load-request.json`](schemas/load-request.json) | Stream of [`stream-line.json`](schemas/stream-line.json) lines |
+
+A schema for query parameters describes them as an object of strings, because every query value is a string.
+
+### Rows
+
+Pull, bootstrap, and load responses carry rows. A row is a JSON object with the record's fields and two server-owned keys.
+
+| Key | Value |
+| --- | --- |
+| `id` | The record id. |
+| `_field_versions` | An object that maps each field name to the version that last wrote the field. A field that is missing from the object has version `0`. |
+| `_groups` | The sync groups of the record, at least one. |
+| Any other key | The value of that field. A row carries every synced field of the record. |
+
+### `GET /sync/pull`
+
+A pull returns every change after the cursor in the user's sync groups.
+
+```json
+GET /sync/pull?cursor=12&schema=3
+
+{
+	"cursor": 14,
+	"reset": false,
+	"groups": { "joined": ["crew:3"], "left": ["project:9"] },
+	"changes": {
+		"piles": {
+			"upserted": [
+				{ "id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB", "status": "driven", "notes": "Refusal at 30 ft", "hours": 6, "_field_versions": { "status": 13, "notes": 12, "hours": 14 }, "_groups": ["company:7", "project:12"] }
+			],
+			"deleted": ["01JFZ8T3M6Q2W9D4H7K1N5R8VC"]
+		}
+	}
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `cursor` | The client's next cursor. |
+| `reset` | `true` when the server cannot serve the cursor. See [Reset](#reset). |
+| `groups.joined` | Groups that the user joined after the request cursor. |
+| `groups.left` | Groups that the user left after the request cursor. |
+| `changes` | An object keyed by table name. A table with no changes is absent. |
+| `changes.<table>.upserted` | Rows that were created or changed after the cursor, together. There is no separate list of created rows. |
+| `changes.<table>.deleted` | Ids of records that were deleted after the cursor, or that the user can no longer see. |
+
+The server follows these rules for a pull.
+
+1. The server recomputes the user's groups before it reads changes. See [Sync groups](#sync-groups).
+2. The server reads the change list, the cursor, the reset check, and the joined and left groups in one SQL statement. See [The cursor never skips a change](#the-cursor-never-skips-a-change).
+3. The server lists a change only when the change's groups overlap the user's current groups.
+4. The server loads each listed record through the user's groups and the pull pipes. A record that the user can see goes in `upserted` with its current values. A record that is deleted, or that the user can no longer see, goes in `deleted`.
+5. A record id appears at most once per table, in `upserted` or in `deleted`.
+6. When `reset` is `true`, `changes` is `{}`, and `groups.joined` and `groups.left` are empty.
+
+### `POST /sync/push`
+
+A push sends each changed field with its base version, and each command with its device sequence number.
+
+```json
+POST /sync/push?schema=3
+
+{
+	"cursor": 14,
+	"device": "01JFZ8RZ5X3E8M0G2A6C9T4Y1P",
+	"changes": [
+		{ "table": "piles", "id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB", "op": "update", "fields": { "notes": { "value": "Refusal at 28 ft", "base": 12 }, "hours": { "value": 7, "base": 12 } } }
+	],
+	"commands": [
+		{ "id": "01JFZ8V1B4N7Q0S3U6W9Y2A5C8", "seq": 3, "name": "crew.punch", "payload": { "crew_member_ids": ["41", "42"], "type": "in" } }
+	]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `cursor` | The client's cursor. The server does not use it to decide an outcome. |
+| `device` | The device id. |
+| `changes` | One entry for each changed record, in any order. A push holds at most one change for each table and id. |
+| `changes[].op` | A `ChangeOperation` wire value. |
+| `changes[].fields` | For `create`, each field maps to `{ "value" }`. For `update`, each field maps to `{ "value", "base" }`, where `base` is the field's version when the edit began. A `delete` has no `fields`. |
+| `commands` | Commands to run. See [Commands](#commands). |
+
+The response has one result for each change and one for each command, in request order.
+
+```json
+{
+	"changes": [
+		{ "table": "piles", "id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB", "fields": {
+			"notes": { "outcome": "applied", "version": 15 },
+			"hours": { "outcome": "rejected", "reason": "field_conflict", "server_value": 8, "server_version": 14 }
+		} }
+	],
+	"commands": [
+		{ "id": "01JFZ8V1B4N7Q0S3U6W9Y2A5C8", "status": "done", "result": { "punched": 2 } }
+	]
+}
+```
+
+A change result has one of two shapes.
+
+- A field result has `fields`, which maps each pushed field to its outcome. A `create` or an `update` that passed the record checks gets a field result.
+- A record result has `outcome` and, for a refusal, `reason`. A `delete` gets a record result. A `create` or an `update` that fails a record check also gets a record result.
+
+[Outcomes and refusals](#outcomes-and-refusals) lists every result.
+
+The server writes every change, its `sync_changes` row, its `sync_field_versions` rows, and its `sync_mutations` rows in one transaction. The commands run in the same transaction. A push therefore commits all of its outcomes, or it fails as a whole with a 5xx status.
+
+The server handles each change in this order.
+
+1. Look up the change's record result key in `sync_mutations`. When the key exists, return the stored record result and write nothing. See [Resends](#resends).
+2. Load the record through the user's groups and the pull pipes, with `FOR UPDATE`. Include soft-deleted records. For a `create`, compute the groups of the pushed record. A record that exists but that the user cannot see, an `update` or `delete` of a record that does not exist, and a `create` outside the user's groups get `out_of_scope`. The server never writes such a record.
+3. An `update` of a soft-deleted record gets `deleted_on_server`. A `delete` of a soft-deleted record gets `applied` and writes nothing.
+4. A `create` whose id already exists gets `validation`.
+5. Run the push pipes. A pipe can refuse the record with `business_rule`, change a pushed value, or pass the record on. A record refused by a pipe gets `server_fields` with the current value and version of each pushed field.
+6. Merge each field. See [Field merging](#field-merging).
+7. Persist the record, write one `sync_changes` row, update `sync_field_versions`, and store each outcome in `sync_mutations`.
+
+### `GET /sync/bootstrap`
+
+A bootstrap streams the starting rows of the `Instant` models in the requested groups.
+
+```
+GET /sync/bootstrap?groups=project:12&schema=3
+
+{"table":"piles","row":{"id":"01JFZ8T3M6Q2W9D4H7K1N5R8VB","status":"driven","_field_versions":{"status":13},"_groups":["company:7","project:12"]}}
+{"table":"installs","row":{"id":"01JFZ8W6E2H5K8M1P4R7T0V3X6","name":"Riverside","_field_versions":{"name":4},"_groups":["company:7","project:12"]}}
+{"cursor":14,"groups":["company:7","crew:3","project:12"]}
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `groups` | Optional. A comma-separated list of group keys. When it is absent, the server bootstraps all of the user's groups. The server streams only groups that the user holds and ignores the rest. |
+| `schema` | The schema version. |
+
+The server recomputes the user's groups first. It reads the cursor of the end line before it reads the first row, with the same rule as a pull. A row can then hold a write that is newer than the cursor, and the next pull sends that write again, which is harmless. The stream holds no soft-deleted records.
+
+### `POST /sync/load`
+
+A load streams rows of `Lazy`, `Partial`, and `OnRequest` models on demand.
+
+```json
+POST /sync/load?schema=3
+
+{ "requests": [ { "table": "pile_photos", "key": "pile_id", "value": "01JFZ8T3M6Q2W9D4H7K1N5R8VB" }, { "table": "equipment" } ] }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `requests[].table` | The table to load. |
+| `requests[].key` | An index key that the model declares, such as `pile_id`. Omit `key` and `value` to load a `Lazy` model in full. |
+| `requests[].value` | The value of the index key, a string or an integer. |
+
+The response streams in the same line format as a bootstrap. It holds the matching rows in the user's groups, after the pull pipes, with no soft-deleted records. A request for an `Instant` model, or for a key that the model does not declare, gets 422.
+
+### Streamed responses
+
+A bootstrap and a load stream one JSON object per line, each followed by `\n`. Each line matches [`stream-line.json`](schemas/stream-line.json).
+
+| Line | Shape | Count |
+| --- | --- | --- |
+| Row line | `{ "table", "row" }` | Zero or more, in any order |
+| End line | `{ "cursor", "groups" }`, where `groups` is the user's current groups | Exactly one, the last line |
+
+A stream without an end line is incomplete, and the client discards it. The client uses the end line as follows.
+
+- After the first bootstrap, or after a bootstrap that follows a reset, the client stores the end line's cursor and groups.
+- After a bootstrap for a joined group, or after a load, the client keeps its own cursor.
+- After a load, the client records each requested key in `sync_loaded_keys`.
+
+## Field merging
+
+The server keeps the version that last wrote each field in `sync_field_versions`. The `_field_versions` key of a row is built from that table. For each pushed field of an `update`, the server compares the field's base version with its current version.
+
+| Comparison | Result |
+| --- | --- |
+| Base equals current | Nobody else wrote the field. The server writes it, and the outcome is `applied`. |
+| Base is lower than current | Someone else wrote the field after the edit began. The field's policy decides. |
+| Base is higher than current | The client sent a version that the server never gave out. The outcome is `rejected` with `validation`. |
+
+| Policy | Write with no conflict | Same-field conflict | Use for |
+| --- | --- | --- | --- |
+| `last_writer_wins` | `applied` | The push wins. The outcome is `merged`, and the `sync_mutations` row records the overwrite. | Notes, labels, most data |
+| `reject` | `applied` | The server keeps its value. The outcome is `rejected` with `field_conflict`, the server's value, and its version. | Money, hours, signed-off data |
+| `counter` | `overridden` | `overridden` | Quantities and tallies, which change only through commands |
+| `server_owned` | `overridden` | `overridden` | Computed values and approval status |
+
+These rules apply to every field.
+
+- A field whose outcome key is already in `sync_mutations` gets the stored result, and the server does not write it again.
+- An `overridden` field keeps the server's value. The server still gives the field a new version and writes a `sync_changes` row, so the next pull corrects the device.
+- A push pipe that changes a pushed value makes that field `overridden`, with the pipe's value.
+- A field that is not in the model's sync map, or that fails validation, gets `rejected` with `validation`.
+- Each field outcome stands alone. A `reject` conflict on one field does not refuse the other fields of the record.
+- A `create` has no base versions. Its fields are `applied`, `overridden`, or `rejected` with `validation`.
+- One written record gets one new version. Every field that the change writes, including `overridden` fields, gets that version.
+- A change in which every field is `rejected` writes nothing.
+- No decision uses a device clock.
+
+## Outcomes and refusals
+
+### Field results
+
+| Outcome | Reason | Keys | Example |
+| --- | --- | --- | --- |
+| `applied` | | `version` | [`push-response.applied.json`](examples/push-response.applied.json) |
+| `merged` | | `version` | [`push-response.merged.json`](examples/push-response.merged.json) |
+| `overridden` | | `version`, `server_value` | [`push-response.overridden.json`](examples/push-response.overridden.json) |
+| `rejected` | `field_conflict` | `server_value`, `server_version`, optional `message` | [`push-response.rejected-field-conflict.json`](examples/push-response.rejected-field-conflict.json) |
+| `rejected` | `validation` | optional `server_value`, `server_version`, `message` | [`push-response.rejected-validation.json`](examples/push-response.rejected-validation.json) |
+
+### Record results
+
+| Outcome | Reason | Keys | Example |
+| --- | --- | --- | --- |
+| `applied` | | | [`push-response.record-applied.json`](examples/push-response.record-applied.json) |
+| `rejected` | `business_rule` | optional `server_fields`, `message` | [`push-response.rejected-business-rule.json`](examples/push-response.rejected-business-rule.json) |
+| `rejected` | `validation` | optional `server_fields`, `message` | [`push-response.rejected-record-validation.json`](examples/push-response.rejected-record-validation.json) |
+| `rejected` | `deleted_on_server` | optional `message` | [`push-response.rejected-deleted-on-server.json`](examples/push-response.rejected-deleted-on-server.json) |
+| `rejected` | `out_of_scope` | optional `message` | [`push-response.rejected-out-of-scope.json`](examples/push-response.rejected-out-of-scope.json) |
+
+`server_fields` maps each pushed field to `{ "value", "version" }`. An `out_of_scope` result never carries a value, so a refusal does not show a record that the user cannot see.
+
+### Resends
+
+Every outcome has an outcome key. The server stores each outcome in `sync_mutations` under its key, and a unique index on the key makes the store idempotent.
+
+| Result | Key |
+| --- | --- |
+| Field result | Table, record id, `op`, field, base version, and value hash |
+| Record result of a `create` or `update` | Table, record id, `op`, and the hash of the change's whole `fields` object. `field` and `base` are null. |
+| Record result of a `delete` | Table, record id, and `op`. `field`, `base`, and `value_hash` are null. |
+
+The value hash is the lowercase hex SHA-256 of the value encoded as JSON, with object keys sorted and no whitespace. A server compares only hashes that it wrote, so the encoding must be stable within one server.
+
+A resend of a change gets the stored result and changes nothing. That holds after a lost response, and after a refusal. A refused change stays refused until the user resolves it in the app. To keep their value, the user makes a new edit from the server's current version. To discard the change, the client takes the server's value.
+
+The server keeps `sync_mutations` rows for at least the log retention.
+
+## Commands
+
+A command is a business action, such as a crew punch or an approval. The server stores each command in the create-only `sync_commands` table.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The command id. The client chooses it. |
+| `seq` | The command's sequence number on its device. The first command from a device has `seq` 1, and each later command adds 1. |
+| `name` | The command name, such as `crew.punch`. |
+| `payload` | A JSON object. The command defines its shape. |
+
+The server follows these rules for commands.
+
+1. The server runs commands after the changes of the same push.
+2. The server runs the commands from one device in `seq` order. A command runs only when every lower `seq` from its device is `done` or `refused`. Until then, the command is `pending`.
+3. Running a command means its authorize step, then its handle step. A refusal in either step gives `refused` with a reason. A successful handle step gives `done` with the handler's `result`.
+4. A command id that the server already holds changes nothing. The server returns the stored status.
+5. The client sends every `pending` command again on each push, until the command is `done` or `refused`.
+6. An unknown command name gives `refused` with `validation`.
+
+| Status | Keys | Example |
+| --- | --- | --- |
+| `pending` | | [`push-response.commands.json`](examples/push-response.commands.json) |
+| `done` | `result` | [`push-response.commands.json`](examples/push-response.commands.json) |
+| `refused` | `reason`, optional `message` | [`push-response.commands.json`](examples/push-response.commands.json) |
+
+A refused command has the reason `business_rule`, `validation`, `deleted_on_server`, or `out_of_scope`.
+
+## Sync groups
+
+Every synced record belongs to one or more sync groups. The model computes them from the record's fields, for example a pile's company and project.
+
+- An app supplies a group resolver that returns the groups a user may see.
+- The reserved group `public` holds the records of models that are configured as public. Every user holds `public`.
+- Every `sync_changes` row stores the groups of the record that it changed. A record that moves to another group logs both its old and its new groups.
+- The server stores each user's groups in `sync_user_groups`, one row for each user and group.
+
+The server recomputes a user's groups at the start of each pull and each bootstrap, and when the app reports a change in the user's access. When the resolver's answer differs from the stored rows, the server writes the difference in a transaction that takes the advisory lock first.
+
+- A new group gets a row with `joined_version` set to the next value of `sync_version_seq`.
+- A group that the user left gets `left_version` set to the next value of `sync_version_seq`.
+- A group that the user joins again gets a new `joined_version`, and `left_version` returns to null.
+
+A pull reports a group in `groups.joined` when `left_version` is null and `joined_version` is higher than the request cursor. It reports a group in `groups.left` when `left_version` is higher than the request cursor. A lost response therefore loses no group change, because the next pull with the same cursor reports it again.
+
+### Load strategies
+
+Each model declares how it loads, with a `LoadStrategy` case.
+
+| Wire value | Loads | Example |
+| --- | --- | --- |
+| `instant` | In the bootstrap | Installs, piles, and crews for the user's groups |
+| `lazy` | In full, through a load, the first time a screen needs it | The company's equipment list |
+| `partial` | The rows that match an index key, through a load, on demand | The photos of one pile |
+| `on_request` | Through a load, only when the user asks | The edit history of a pile |
+
+A pull still sends every change in the user's groups. The client applies a change to a `partial` or `on_request` model only when it holds that row or has loaded its index key. It ignores the other changes.
+
+### Nudges
+
+After a change commits, the server finds the users whose current groups overlap the change's groups. It broadcasts the event `SyncChanged` to each user's private channel, `offline-sync.user.{id}`. A change to a user's own groups also nudges that user. The payload matches [`sync-changed.json`](schemas/sync-changed.json) and carries no row data.
+
+```json
+{ "cursor": 15, "groups": ["project:12"] }
+```
+
+A device that receives the event runs a normal pull.
+
+## The cursor never skips a change
+
+A database sequence gives out numbers before a transaction commits. When a write takes version 101 and commits after a pull has already seen version 102, a cursor at 102 skips version 101. Two rules prevent the skip.
+
+### The advisory lock comes first
+
+Every transaction that writes synced data runs this statement first, before any row lock:
+
+```sql
+SELECT pg_advisory_xact_lock(8027216031979037473);
+```
+
+The key `8027216031979037473` is the ASCII bytes of `offsync!` read as a big-endian signed 64-bit integer. Pushes, app writes, bulk writes, commands, and group changes all take the lock. Writes to synced tables therefore run one at a time, and version order equals commit order. Every writer takes the locks in the same order, so writers wait in a queue and never deadlock.
+
+### A pull reads in one statement
+
+A pull reads its change list, its cursor, the reset check, and the user's joined and left groups in one SQL statement. One statement sees one snapshot at any isolation level, so the cursor never passes a change that the pull did not list. The protocol never relies on a transaction isolation level.
+
+The cursor is the higher of the newest `sync_changes` version and the newest `joined_version` or `left_version` of the user. A pull that sees no new change in the user's groups still moves the cursor to the newest version.
+
+This statement meets the rule. `$1` is the request cursor and `$2` is the user id.
+
+```sql
+WITH bounds AS (
+	SELECT min(version) AS oldest, max(version) AS newest FROM sync_changes
+), user_groups AS (
+	SELECT
+		coalesce(max(greatest(joined_version, left_version)), 0) AS newest,
+		coalesce(array_agg(group_key) FILTER (WHERE left_version IS NULL), '{}') AS current_groups,
+		coalesce(array_agg(group_key) FILTER (WHERE left_version IS NULL AND joined_version > $1), '{}') AS joined,
+		coalesce(array_agg(group_key) FILTER (WHERE left_version > $1), '{}') AS left_groups
+	FROM sync_user_groups
+	WHERE user_id = $2
+), listed AS (
+	SELECT c.version, c.table_name, c.record_id, c.op
+	FROM sync_changes c, user_groups g
+	WHERE c.version > $1 AND c.groups && g.current_groups
+)
+SELECT
+	greatest(coalesce(b.newest, 0), g.newest) AS cursor,
+	$1 > greatest(coalesce(b.newest, 0), g.newest) OR $1 < coalesce(b.oldest, 1) - 1 AS reset,
+	g.joined, g.left_groups,
+	l.version, l.table_name, l.record_id, l.op
+FROM bounds b
+CROSS JOIN user_groups g
+LEFT JOIN listed l ON true
+ORDER BY l.version;
+```
+
+The pull then loads the listed records. A record may already hold a newer write. The next pull sends that write again, which is harmless.
+
+### Reset
+
+A pull gets `reset: true` in either case.
+
+- The cursor is higher than the newest version that the server could have given this user. This happens after a database restore.
+- A version above the cursor was pruned. The check is `cursor < oldest kept version - 1`. A gap in the sequence from a rolled-back transaction can cause a reset that was not needed, which costs a bootstrap and loses nothing.
+
+After a reset, the client bootstraps again, loads its loaded keys again, and keeps its unsent changes. A full reset is needed only after a schema change or when the cursor is older than the retention. A change in the user's groups never needs a reset.
+
+## Log retention
+
+- The server keeps `sync_changes` rows for 30 days by default. A daily prune deletes older rows.
+- The prune never deletes the row with the highest version, so the reset check always has an oldest kept version.
+- The prune may delete `sync_user_groups` rows whose `left_version` is lower than the oldest kept version.
+- Field versions live in `sync_field_versions`, which the prune does not touch. Pruning loses nothing that a merge needs.
+
+## Client rules
+
+A client that pulls before it pushes, and keeps its own unsent values through a pull, defeats any check that the server makes alone. Every client therefore follows three rules.
+
+1. A pull, a bootstrap, or a load never moves the base version of an unsent field. The base version is the version that the field had when the edit began.
+2. A server delete of a record with unsent local edits is held back. The record stays on the device. Its push gets `deleted_on_server` or `out_of_scope`, and the user restores or discards the record.
+3. The client stores the reason for each refusal, so the screen can show it.
+
+For a left group, the client deletes the local rows whose `_groups` hold only groups that it left. Rows with unsent changes stay on the device. Their push gets `out_of_scope`, and the user sees the refusal.
+
+## Sync tables
+
+The protocol fixes these tables, so every server creates the same ones. [`sql/sync_tables.sql`](sql/sync_tables.sql) holds the Postgres 16 DDL. Version 1 supports Postgres only as the server database.
+
+| Table | Holds | Key |
+| --- | --- | --- |
+| `sync_changes` | The version log. One row for each written record, with the record's groups in a `text[]` column under a GIN index. | `version`, from `sync_version_seq` |
+| `sync_field_versions` | The version that last wrote each field of each record. | `table_name`, `record_id`, `field` |
+| `sync_mutations` | Every outcome, with its result as sent on the wire. | Unique index on the outcome key, `NULLS NOT DISTINCT` |
+| `sync_commands` | Commands, their status, and their results. | `id`, and unique `device_id`, `seq` |
+| `sync_user_groups` | Each user's groups, with the version at which the user joined or left each group. | `user_id`, `group_key` |
+
+Each synced app table has a string `id` primary key and a nullable `deleted_at` timestamp. A delete is a soft delete, so the server can tell `deleted_on_server` from `out_of_scope`.
+
+## Enums
+
+Every fixed set of values is an enum in each server and client. Each server sends exactly these wire values. [`common.json`](schemas/common.json) defines the same values, and `validate-examples` fails when the two lists differ.
+
+### `FieldPolicy`
+
+| Case | Wire value |
+| --- | --- |
+| `LastWriterWins` | `last_writer_wins` |
+| `Reject` | `reject` |
+| `Counter` | `counter` |
+| `ServerOwned` | `server_owned` |
+
+`LastWriterWins` means the last write to reach the server, not the last write made on a device.
+
+### `Outcome`
+
+| Case | Wire value |
+| --- | --- |
+| `Applied` | `applied` |
+| `Merged` | `merged` |
+| `Overridden` | `overridden` |
+| `Rejected` | `rejected` |
+
+### `RejectionReason`
+
+| Case | Wire value |
+| --- | --- |
+| `BusinessRule` | `business_rule` |
+| `Validation` | `validation` |
+| `FieldConflict` | `field_conflict` |
+| `DeletedOnServer` | `deleted_on_server` |
+| `OutOfScope` | `out_of_scope` |
+
+### `ChangeOperation`
+
+| Case | Wire value |
+| --- | --- |
+| `Create` | `create` |
+| `Update` | `update` |
+| `Delete` | `delete` |
+
+### `CommandStatus`
+
+| Case | Wire value |
+| --- | --- |
+| `Pending` | `pending` |
+| `Done` | `done` |
+| `Refused` | `refused` |
+
+### `LoadStrategy`
+
+| Case | Wire value |
+| --- | --- |
+| `Instant` | `instant` |
+| `Lazy` | `lazy` |
+| `Partial` | `partial` |
+| `OnRequest` | `on_request` |
+
+## Examples
+
+Each example in [`examples/`](examples/) is named `<schema>.<case>.json` and is valid against [`schemas/<schema>.json`](schemas/). A `bootstrap-response` or `load-response` example is a JSON array of the stream's lines, in order. An example whose case starts with `invalid-` is a negative fixture, and `validate-examples` requires it to fail.
+
+Run the check from the repository root:
+
+```sh
+protocol/scripts/validate-examples
+```
+
+The script needs [uv](https://docs.astral.sh/uv/), which installs its one dependency, `jsonschema`.
