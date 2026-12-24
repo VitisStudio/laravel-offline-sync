@@ -14,13 +14,14 @@ final readonly class SyncModel
     /**
      * @param  class-string<Model>  $class
      * @param  list<class-string>  $pullPipes
+     * @param  list<class-string>  $pushPipes
      */
-    public function __construct(public string $class, public array $pullPipes) {}
+    public function __construct(public string $class, public array $pullPipes, public array $pushPipes = []) {}
 
-    /** @param  array{pull?: list<class-string>}  $config */
+    /** @param  array{pull?: list<class-string>, push?: list<class-string>}  $config */
     public static function fromConfig(string $class, array $config): self
     {
-        return new self($class, array_values($config['pull'] ?? []));
+        return new self($class, array_values($config['pull'] ?? []), array_values($config['push'] ?? []));
     }
 
     /**
