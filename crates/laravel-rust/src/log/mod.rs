@@ -9,12 +9,16 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use laravel::container::Registrar;
+use laravel::db::{Condition, IntoExpr, col};
 use laravel::model::{Column, Model};
 use laravel::str::{Ulid, Uuid};
 use laravel::time::Timestamp;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 pub use self::trigger::{TriggerState, trigger_sql, trigger_state};
 pub(crate) use self::trigger::{identifier, literal};
+use crate::bootstrap::stream::ChunkReader;
 use crate::enums::{FieldPolicy, LoadStrategy};
 use crate::groups::{GroupKind, SyncGroup};
 use crate::pipes::pull::{self, ErasedPullPipe, PullPipe};
@@ -24,6 +28,9 @@ use crate::push::model::PushModel;
 
 /// Makes a model synced, as the PHP package's `Syncable` trait, `$sync`, `$syncGroups` and
 /// `#[SyncLoad]` do. `make:sync-fields` compiles the declaration into the table's trigger.
+/// A model that is not `Instant` loads through `POST /sync/load`, in full or by one of its
+/// [`LOAD_KEYS`](Synced::LOAD_KEYS), as `#[SyncLoad(LoadStrategy::Partial, keys: ['pile_id'])]`
+/// declares it in PHP.
 ///
 /// ```ignore
 /// impl Synced for Pile {
@@ -43,6 +50,47 @@ pub trait Synced: Model<Key: TextKey> + serde::Serialize {
     /// Setting this column is the protocol's delete.
     const DELETED_AT: Column<Self, Option<Timestamp>>;
     const LOAD: LoadStrategy = LoadStrategy::Instant;
+    /// The index keys a load may ask for the model's rows by. A `Partial` or `OnRequest` model
+    /// needs at least one, and an `Instant` model takes none.
+    const LOAD_KEYS: &'static [LoadKey<Self>] = &[];
+}
+
+/// An index key of a model `M` that a load matches rows by, such as `LoadKey::new(PilePhoto::pile_id)`.
+pub struct LoadKey<M> {
+    pub(crate) name: &'static str,
+    /// The condition that the column equals a load's value, or `None` when the value is not one
+    /// of the column's values, which matches no row.
+    pub(crate) matches: fn(&'static str, &Value) -> Option<Condition>,
+    model: PhantomData<fn() -> M>,
+}
+
+impl<M: Model> LoadKey<M> {
+    #[must_use]
+    pub const fn new<T: DeserializeOwned + IntoExpr + 'static>(column: Column<M, T>) -> Self {
+        Self {
+            name: column.name(),
+            matches: key_matches::<M, T>,
+            model: PhantomData,
+        }
+    }
+}
+
+/// A load sends a string or an integer, so a string column also matches an integer, and a
+/// numeric column the digits of a string.
+fn key_matches<M: Model, T: DeserializeOwned + IntoExpr + 'static>(
+    name: &'static str,
+    value: &Value,
+) -> Option<Condition> {
+    let other = match value {
+        Value::String(text) => text.parse::<i64>().ok().map(Value::from),
+        Value::Number(number) => Some(Value::String(number.to_string())),
+        _ => None,
+    };
+    let value = serde_json::from_value::<T>(value.clone())
+        .ok()
+        .or_else(|| other.and_then(|other| serde_json::from_value::<T>(other).ok()))?;
+
+    Some(col(format!("{}.{name}", M::META.table)).eq(value))
 }
 
 /// A key the protocol can send as a string id. A ULID is the usual choice. A `Ulid` or `Uuid` key
@@ -93,6 +141,7 @@ pub struct SyncedTable {
     pub deleted_at: &'static str,
     pub fields: Vec<(&'static str, FieldPolicy)>,
     pub load: LoadStrategy,
+    pub load_keys: Vec<&'static str>,
     pub(crate) groups: Vec<GroupKind>,
 }
 
@@ -103,7 +152,16 @@ impl SyncedTable {
             assert!(
                 !M::GROUPS.is_empty(),
                 "a synced model needs at least one sync group"
-            )
+            );
+            assert!(
+                matches!(M::LOAD, LoadStrategy::Instant | LoadStrategy::Lazy)
+                    || !M::LOAD_KEYS.is_empty(),
+                "a Partial or OnRequest model loads only by an index key, so it needs LOAD_KEYS"
+            );
+            assert!(
+                !matches!(M::LOAD, LoadStrategy::Instant) || M::LOAD_KEYS.is_empty(),
+                "an Instant model loads in the bootstrap, so it takes no LOAD_KEYS"
+            );
         };
 
         Self {
@@ -117,6 +175,7 @@ impl SyncedTable {
                 .map(|field| (field.name, field.policy))
                 .collect(),
             load: M::LOAD,
+            load_keys: M::LOAD_KEYS.iter().map(|key| key.name).collect(),
             groups: M::GROUPS.iter().map(|group| group.kind).collect(),
         }
     }
@@ -144,6 +203,8 @@ pub struct SyncModels {
 pub(crate) struct SyncModel {
     pub(crate) table: SyncedTable,
     pub(crate) load: Loader,
+    /// How a bootstrap or a load reads one chunk of the model's rows.
+    pub(crate) chunk: ChunkReader,
     /// The model's pull pipes, a `Vec<ErasedPullPipe<M>>` for the `M` that `load` reads.
     pub(crate) pull_pipes: Box<dyn Any + Send + Sync>,
     pub(crate) push: Box<dyn PushModel>,
@@ -156,6 +217,7 @@ impl SyncModels {
         self.models.push(SyncModel {
             table: SyncedTable::of::<M>(),
             load: crate::pull::load::<M>,
+            chunk: crate::bootstrap::stream::chunk::<M>,
             pull_pipes: Box::new(Vec::<ErasedPullPipe<M>>::new()),
             push: crate::push::model::erase::<M>(),
             push_pipes: Box::new(Vec::<ErasedPushPipe<M>>::new()),

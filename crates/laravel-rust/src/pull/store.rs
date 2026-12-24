@@ -105,6 +105,55 @@ ORDER BY l.version"#
     Ok(window)
 }
 
+/// The cursor that ends a bootstrap or a load, and the user's current groups in byte order.
+pub(crate) struct StreamHead {
+    pub(crate) cursor: i64,
+    pub(crate) groups: Vec<String>,
+}
+
+/// The cursor of a stream's end line and the user's current groups, in one statement, with the
+/// pull's cursor rule. A stream reads it before its first row, so every change at or below the
+/// cursor has committed before any row is read, and the next pull from the cursor lists every
+/// change that the rows may have missed.
+pub(crate) async fn head(user_id: &str) -> laravel::Result<StreamHead> {
+    let row = db::query!(
+        r#"SELECT
+    greatest(
+        coalesce((SELECT max(version) FROM sync_changes), 0),
+        coalesce((SELECT max(greatest(joined_version, left_version)) FROM sync_user_groups WHERE user_id = {user_id}), 0),
+        (SELECT coalesce(max(pruned_through), 0) FROM sync_prunes)
+    ) AS cursor,
+    coalesce((
+        SELECT array_to_json(array_agg(group_key ORDER BY group_key COLLATE "C"))
+        FROM sync_user_groups WHERE user_id = {user_id} AND left_version IS NULL
+    ), '[]')::text AS groups"#
+    )
+    .select_one()
+    .await?
+    .expect("a SELECT without FROM returns one row");
+
+    Ok(StreamHead {
+        cursor: row.try_get("cursor")?,
+        groups: json_list(row.try_get("groups")?)?,
+    })
+}
+
+/// The ids of the table's records in any of these groups, in byte order. One read of the GIN
+/// index on `sync_record_groups` finds every member. It holds the ids as one JSON array, not the
+/// rows: paging the index by id instead reads every member again for each page, because a GIN
+/// index keeps no order.
+pub(crate) async fn group_members(table: &str, groups: &[String]) -> laravel::Result<Vec<String>> {
+    let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
+    let groups = text_array(&groups);
+    let ids = db::query!(
+        r#"SELECT coalesce(json_agg(record_id ORDER BY record_id COLLATE "C"), '[]')::text FROM sync_record_groups WHERE groups && {groups}::text[] AND table_name = {table}"#
+    )
+    .scalar::<String>()
+    .await?;
+
+    json_list(ids)
+}
+
 /// The version that last wrote each field of each record, by id and field.
 pub(crate) async fn field_versions(
     table: &str,

@@ -25,9 +25,9 @@ use laravel::task;
 use laravel::time::Timestamp;
 use laravel::validation::{Rule, Rules};
 use laravel_offline_sync::{
-    Command, CommandRefused, FieldPolicy, LoadStrategy, OfflineSyncServiceProvider, PushPipe,
-    PushRecord, PushVerdict, RegistersSyncCommands as _, RegistersSyncModels as _, SyncCommand,
-    SyncField, SyncGroup, SyncGroupResolver, Synced,
+    Command, CommandRefused, FieldPolicy, LoadKey, LoadStrategy, OfflineSyncServiceProvider,
+    PushPipe, PushRecord, PushVerdict, RegistersSyncCommands as _, RegistersSyncModels as _,
+    SyncCommand, SyncField, SyncGroup, SyncGroupResolver, Synced,
 };
 use serde_json::{Value, json};
 
@@ -66,7 +66,7 @@ impl Synced for Pile {
     const DELETED_AT: Column<Self, Option<Timestamp>> = Pile::deleted_at;
 }
 
-/// The `pile_photos` fixture table, which reaches its groups through its pile.
+/// The `pile_photos` fixture table, which reaches its groups through its pile and loads by it.
 #[model]
 pub struct PilePhoto {
     pub id: String,
@@ -94,6 +94,7 @@ impl Synced for PilePhoto {
     ];
     const DELETED_AT: Column<Self, Option<Timestamp>> = PilePhoto::deleted_at;
     const LOAD: LoadStrategy = LoadStrategy::Partial;
+    const LOAD_KEYS: &[LoadKey<Self>] = &[LoadKey::new(PilePhoto::pile_id)];
 }
 
 /// A user of the test build, who carries the groups the resolver returns, as JSON.

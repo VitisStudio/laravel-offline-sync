@@ -7,10 +7,13 @@
 //! `make:sync-fields Pile` then writes the migration that installs the table's trigger, which
 //! logs every write to the table in `sync_changes`.
 
+mod bootstrap;
 pub mod commands;
 mod config;
+pub mod console;
 pub mod enums;
 pub mod groups;
+mod load;
 pub mod log;
 pub mod merge;
 pub mod pipes;
@@ -20,15 +23,18 @@ mod push;
 mod routes;
 pub mod soft_delete;
 
+pub use bootstrap::{BootstrapQuery, bootstrap};
 pub use commands::{Command, CommandRefused, RegistersSyncCommands, SyncCommand, SyncCommands};
 pub use config::SyncConfig;
+pub use console::prune::prune;
 pub use enums::{
     ChangeOperation, CommandStatus, FieldPolicy, LoadStrategy, Outcome, RejectionReason,
 };
 pub use groups::{SyncGroup, SyncGroupResolver, groups_changed};
+pub use load::{LoadQuery, load};
 pub use log::{
-    RegistersSyncModels, SyncField, SyncModels, Synced, SyncedTable, TriggerState, trigger_sql,
-    trigger_state,
+    LoadKey, RegistersSyncModels, SyncField, SyncModels, Synced, SyncedTable, TriggerState,
+    trigger_sql, trigger_state,
 };
 pub use pipes::pull::PullPipe;
 pub use pipes::push::{PushPipe, PushRecord, PushRefusal, PushValues, PushVerdict};

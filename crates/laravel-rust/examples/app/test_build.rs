@@ -1,7 +1,6 @@
 //! The seeding contract of conformance/README.md, as the PHP package's
 //! tests/Workbench/TestBuildController.php serves it. Only a test build serves these routes:
-//! `OFFLINE_SYNC_TEST_BUILD=true`, outside production. The prune route waits for the prune
-//! itself, in a later pull request.
+//! `OFFLINE_SYNC_TEST_BUILD=true`, outside production.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -48,6 +47,7 @@ pub fn routes(route: &mut Router) {
     route.post("/_sync-test/release", release);
     route.post("/_sync-test/groups", groups);
     route.post("/_sync-test/age", age);
+    route.post("/_sync-test/prune", prune);
 }
 
 /// Held seeds and their callers meet here: each state a hold has reached, as `<hold>.<state>`.
@@ -353,6 +353,13 @@ pub async fn age(request: Request) -> laravel::Result<Response> {
     .await?;
 
     Ok(NoContent.into_response())
+}
+
+/// Runs the log prune with a retention of 30 days, and answers once it has committed.
+pub async fn prune() -> laravel::Result<NoContent> {
+    laravel_offline_sync::prune(30).await?;
+
+    Ok(NoContent)
 }
 
 fn body<T: DeserializeOwned>(request: &Request) -> Result<T, String> {
