@@ -41,9 +41,12 @@ pub(crate) struct PushedField {
     pub(crate) hash: String,
 }
 
-/// One entry of a push's `commands`. The commands lane runs them; until then each is pending.
+/// One entry of a push's `commands`.
 pub(crate) struct PushedCommand {
     pub(crate) id: String,
+    pub(crate) seq: i64,
+    pub(crate) name: String,
+    pub(crate) payload: Map<String, Value>,
 }
 
 /// The key that `sync_mutations` stores an outcome under, so that a resend finds it.
@@ -240,20 +243,26 @@ fn parse_command(command: &Value, i: usize) -> Result<PushedCommand, InvalidPush
     let all = ["id", "seq", "name", "payload"];
     keys(command, &all, &all, &at)?;
 
-    let valid = matches!(&command["id"], Value::String(id) if is_record_id(id))
-        && command["seq"].as_u64().is_some_and(|seq| seq >= 1)
-        && matches!(&command["name"], Value::String(name) if is_command_name(name))
-        && command["payload"].is_object();
-
-    if !valid {
-        return invalid(&format!(
+    match (
+        &command["id"],
+        command["seq"].as_i64(),
+        &command["name"],
+        &command["payload"],
+    ) {
+        (Value::String(id), Some(seq), Value::String(name), Value::Object(payload))
+            if is_record_id(id) && seq >= 1 && is_command_name(name) =>
+        {
+            Ok(PushedCommand {
+                id: id.clone(),
+                seq,
+                name: name.clone(),
+                payload: payload.clone(),
+            })
+        }
+        _ => invalid(&format!(
             "{at} must have a string id, a positive integer seq, a dotted lowercase name and an object payload."
-        ));
+        )),
     }
-
-    Ok(PushedCommand {
-        id: command["id"].as_str().expect("checked above").to_owned(),
-    })
 }
 
 fn keys(
@@ -306,7 +315,7 @@ fn is_name(name: &str) -> bool {
 }
 
 /// `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`
-fn is_command_name(name: &str) -> bool {
+pub(crate) fn is_command_name(name: &str) -> bool {
     name.split('.').all(is_name)
 }
 
