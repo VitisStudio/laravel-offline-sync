@@ -6,7 +6,7 @@ The suite checks every request it sends and every response it gets against the J
 
 ## Run the suite against a server
 
-1. Start the server's test build, which exposes the [seeding routes](#seeding-contract).
+1. Start the server's test build, which exposes the [seeding routes](#seeding-contract). It must serve at least four requests at once, because some scenarios hold one request open while they send others.
 2. Install the suite and run the scenarios:
 
 	```sh
@@ -14,6 +14,16 @@ The suite checks every request it sends and every response it gets against the J
 	composer install
 	SYNC_BASE_URL=http://127.0.0.1:8000 vendor/bin/pest --testsuite=scenarios
 	```
+
+For `laravel-php`, from `packages/laravel` with Postgres running:
+
+```sh
+export OFFLINE_SYNC_TEST_BUILD=true
+php vendor/bin/testbench migrate:fresh
+PHP_CLI_SERVER_WORKERS=4 php vendor/bin/testbench serve --port=8000 --no-reload
+```
+
+Scenarios for features that a server does not have yet are skipped, and each names the pull request that turns it on.
 
 `SYNC_BASE_URL` may hold a path, such as `http://127.0.0.1:8000/api`. The suite then calls `http://127.0.0.1:8000/api/sync/pull`.
 
@@ -25,15 +35,15 @@ scripts/check-stubs
 ```
 
 - `--testsuite=self` runs the suite's HTTP client against a fake server that returns fixed JSON. Each valid pull example in `protocol/examples/` must pass, and each `invalid-` example must fail the schema check.
-- `scripts/check-stubs` starts [`stubs/server.php`](stubs/server.php) with `php -S` and runs the scenarios twice. They must pass when the stub serves `pull-response.no-changes.json`. They must fail on the schema check when the stub serves `pull-response.invalid-created-list.json`, which lists created rows separately.
+- `scripts/check-stubs` starts [`stubs/server.php`](stubs/server.php) with `php -S` and runs the scenarios against it. The smoke scenario must pass when the stub serves `pull-response.no-changes.json`, and fail on the schema check when the stub serves `pull-response.invalid-created-list.json`, which lists created rows separately. Every other scenario that is not skipped must fail, because the stub does none of what it checks. Set `STUB_PORT` when port 8765 is taken.
 
-The `Suite` workflow in [`.github/workflows/suite.yml`](../.github/workflows/suite.yml) runs both checks on every pull request.
+The `Suite` workflow in [`.github/workflows/suite.yml`](../.github/workflows/suite.yml) runs both checks on every pull request, then runs the whole suite against the `laravel-php` test build on Postgres 16.
 
 ## Seeding contract
 
-A server's test build exposes two routes that set up the data for a scenario. A production build must not expose them, and it answers both with 404.
+A server's test build exposes five routes that set up the data for a scenario. A production build must not expose them, and it answers each with 404.
 
-Both routes take no authentication. Both take and return UTF-8 JSON with `Content-Type: application/json`, as the protocol's endpoints do. A request that breaks this contract gets 422 with a body that matches [`error-response.json`](../protocol/schemas/error-response.json).
+The routes take no authentication. They take and return UTF-8 JSON with `Content-Type: application/json`, as the protocol's endpoints do. A request that breaks this contract gets 422 with a body that matches [`error-response.json`](../protocol/schemas/error-response.json).
 
 ### `POST /_sync-test/reset`
 
@@ -43,6 +53,7 @@ The request has no body. The server returns the test build to its empty state.
 - It deletes every row of each [fixture table](#fixture-tables).
 - It deletes every row of the five sync tables.
 - It restarts `sync_version_seq`, so that the next version is 1.
+- It forgets every hold. See [Held seeds](#held-seeds).
 
 The response is 204 with no body. A reset of an empty server is also 204.
 
@@ -71,6 +82,7 @@ The request body matches [`schemas/seed-request.json`](schemas/seed-request.json
 | `records[].id` | The record id. |
 | `records[].fields` | Field values. A field that is absent takes its default. |
 | `records[].deleted` | Optional. When `true`, the server soft-deletes the record after it creates it. |
+| `hold` | Optional. A key that matches `^[a-z][a-z0-9_]*$`. The server holds the seed's transaction open before its commit. See [Held seeds](#held-seeds). |
 
 The server writes each record through its normal app write path, as one app write. Each write's trigger therefore takes the advisory lock at commit, gets a new version, writes a `sync_changes` row, and updates `sync_field_versions`. A record with `deleted: true` takes two writes. The seed writes no `sync_user_groups` rows, because the server writes them when it recomputes a user's groups at the start of a pull or a bootstrap.
 
@@ -93,6 +105,20 @@ The response is 200 with a body that matches [`schemas/seed-response.json`](sche
 | `users.<key>.token` | A bearer token for the user. |
 | `version` | The newest version in `sync_changes` after the seed, or `0` when the table is empty. |
 
+### Held seeds
+
+A scenario that needs a write to commit after a later write sends a seed with a `hold` key. The server runs that seed as a plain app transaction, which takes the sync lock only at commit, through the trigger. It writes the records, then waits before its commit until the hold is released. Only then does it answer the seed request. A hold that is not released within 10 seconds rolls back, and the seed gets 422.
+
+`POST /_sync-test/await` takes a body that matches [`schemas/hold-request.json`](schemas/hold-request.json), such as `{ "hold": "hold_1a2b" }`. It answers 204 once the held seed has written its records, or 422 when that does not happen within 10 seconds.
+
+`POST /_sync-test/release` takes the same body. It releases the hold and answers 204 at once. The held seed then commits and answers.
+
+Other requests, seeds included, run while a seed is held. A held seed locks only the rows that it writes.
+
+### `POST /_sync-test/groups`
+
+The request body matches [`schemas/groups-request.json`](schemas/groups-request.json), such as `{ "user": "alice", "groups": ["project:2"] }`. From then on, the test build's group resolver returns these groups for the user, and the server adds `public` as before. The server records the change in `sync_user_groups` when it next recomputes the user's groups, at the start of a pull or a bootstrap. The response is 204. An unknown user key gets 422.
+
 ### Requests as a seeded user
 
 The suite sends every sync request with `Authorization: Bearer <token>`, where `<token>` comes from a seed response. The test build answers a request with no token, or with a token that it does not hold, with 401. A token stops working at the next reset.
@@ -101,7 +127,7 @@ The test build serves schema version `1`. A request with any other `schema` gets
 
 ### Fixture tables
 
-The test build has one synced model, `piles`. Each row has a string `id` primary key and a nullable `deleted_at` timestamp, as the protocol requires of every synced table.
+The test build has one synced model, `piles`. Each row has a string `id` primary key, a ULID of 26 characters, and a nullable `deleted_at` timestamp, as the protocol requires of every synced table.
 
 | Field | Type | Default | `FieldPolicy` |
 | --- | --- | --- | --- |
@@ -114,16 +140,18 @@ The test build has one synced model, `piles`. Each row has a string `id` primary
 
 - The groups of a pile are `company:<company_id>` and `project:<project_id>`.
 - The load strategy is `instant`.
-- The model has no push pipes.
+- The model has one push pipe, which passes every write that the user's groups allow. Without a push pipe, the server would refuse every write to the model.
 
 ## Layout
 
 | Path | Holds |
 | --- | --- |
 | `src/SyncClient.php` | The HTTP client. It checks each request and response against its schema. |
+| `src/HeldSeed.php` | A seed that the server holds open until the scenario releases it. |
 | `src/Schemas.php` | The schema check. It maps each schema `$id` to a file in this checkout. |
 | `schemas/` | The schemas of the seeding routes. |
 | `tests/Scenarios/` | The scenarios, which run against `SYNC_BASE_URL`. |
+| `tests/Pest.php` | Helpers that the scenarios share. |
 | `tests/Unit/` | The suite's own tests, which run against a fake server. |
 | `stubs/server.php` | A stub server for `php -S` that serves one protocol example to every pull. |
-| `scripts/check-stubs` | Runs the scenarios against the stub, once to pass and once to fail. |
+| `scripts/check-stubs` | Runs the scenarios against the stub and checks that only the smoke scenario passes. |
