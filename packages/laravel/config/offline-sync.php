@@ -26,6 +26,14 @@ return [
     ],
 
     /*
+    | Each command a device may send, by name, mapped to the app's class that implements
+    | VitisStudio\OfflineSync\Commands\SyncCommand. A command with any other name is refused.
+    |
+    | 'crew.punch' => App\Sync\PunchCrew::class,
+    */
+    'commands' => [],
+
+    /*
     | The app's class that implements VitisStudio\OfflineSync\Groups\SyncGroupResolver,
     | which returns the sync groups each user may see. With none, every pull fails.
     */
