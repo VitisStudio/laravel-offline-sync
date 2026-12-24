@@ -96,3 +96,8 @@ it('drops every sync table, the version sequence and the trigger functions on ro
         ->and(DB::scalar("SELECT to_regclass('sync_version_seq')"))->toBeNull()
         ->and(DB::scalar("SELECT count(*) FROM pg_proc WHERE proname LIKE 'sync\\_%'"))->toBe(0);
 });
+
+it('ships protocol/sql/mysql/sync_tables.sql unchanged as the MySQL driver\'s install SQL', function () {
+    expect(file_get_contents(dirname(__DIR__, 2).'/database/sql/mysql.sql'))
+        ->toBe(file_get_contents(dirname(__DIR__, 4).'/protocol/sql/mysql/sync_tables.sql'));
+});
