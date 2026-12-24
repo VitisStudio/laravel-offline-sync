@@ -79,6 +79,7 @@ function probePull(User $user, int $cursor, int $runs): array
             $timings[] = $elapsed;
         }
         $listed = count($pull->json('changes.piles.upserted') ?? []);
+        unset($pull);
     }
 
     sort($timings);
@@ -105,12 +106,15 @@ it('pulls from a cursor 100 changes back in under 50 ms at p95, with 1,000,000 c
 });
 
 it('pulls from a cursor 100,000 changes back with no scan of the whole log', function () {
+    // A pull answers in one JSON body, so 10,000 listed rows sit in memory at once, on top of
+    // what the earlier tests of the run hold. The probe measures time, not memory.
+    ini_set('memory_limit', '512M');
     $user = seedPullProbe();
     $cursor = 1000000 - 100000;
 
     $probe = probePull($user, $cursor, 20);
     $plan = explainPull($user, $cursor);
-    fwrite(STDOUT, sprintf("  pull listing %d rows from 100,000 changes back, 20 runs: p50 %.2f ms, p95 %.2f ms\n", $probe['listed'], $probe['p50'], $probe['p95']));
+    fwrite(STDOUT, sprintf("  pull listing %d rows from 100,000 changes back, 20 runs: p50 %.2f ms, p95 %.2f ms, test process peak %.0f MB\n", $probe['listed'], $probe['p50'], $probe['p95'], memory_get_peak_usage(true) / 1048576));
     fwrite(STDOUT, "  plan of the pull statement, 100,000 changes back:\n    ".implode("\n    ", $plan)."\n");
 
     expect($probe['listed'])->toBe(10000)
