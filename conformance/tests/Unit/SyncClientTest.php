@@ -1,15 +1,17 @@
 <?php
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\NetworkTimeoutException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response as HttpResponse;
 use OfflineSync\Conformance\ProtocolViolation;
 use OfflineSync\Conformance\SyncClient;
 
-/** A fake server that answers each request with the next fixed response, and records what it received. */
-function fakeServer(HttpResponse ...$responses): object
+/** A fake server that answers each request with the next fixed response or transfer error, and records what it received. */
+function fakeServer(HttpResponse|Throwable ...$responses): object
 {
 	$fake = new class
 	{
@@ -166,6 +168,22 @@ it('holds a seed open until the scenario releases it', function () {
 		->and($paths())->toBe(['/_sync-test/seed', '/_sync-test/await', '/_sync-test/release'])
 		->and($seed['hold'])->toMatch('/^[a-z][a-z0-9_]*$/')
 		->and($hold)->toBe(['hold' => $seed['hold']])
+		->and($seeded->version)->toBe(3);
+});
+
+it('sends the await again when the server leaves it unanswered', function () {
+	$fake = fakeServer(
+		json(200, '{"users":{},"version":3}'),
+		new NetworkTimeoutException('Operation timed out', new Request('POST', '_sync-test/await')),
+		new HttpResponse(204),
+		new HttpResponse(204),
+	);
+
+	$seeded = $fake->client->hold(['users' => []])->release();
+
+	$paths = array_map(fn (array $sent) => $sent['request']->getUri()->getPath(), $fake->received);
+	expect($paths)->toBe(['/_sync-test/seed', '/_sync-test/await', '/_sync-test/await', '/_sync-test/release'])
+		->and((string) $fake->received[2]['request']->getBody())->toBe((string) $fake->received[1]['request']->getBody())
 		->and($seeded->version)->toBe(3);
 });
 
