@@ -4,14 +4,19 @@
 
 #![allow(dead_code)]
 
+use laravel::auth::{Authenticatable, Authenticate, RequestGuard};
+use laravel::container::singleton;
 use laravel::db;
+use laravel::db::Builder;
+use laravel::hash::PasswordHash;
+use laravel::http::Request;
 use laravel::model::{Column, model};
 use laravel::str::Ulid;
 use laravel::time::Timestamp;
 use laravel::{Application, db::AssertSqlSafe};
 use laravel_offline_sync::{
-    FieldPolicy, OfflineSyncServiceProvider, RegistersSyncModels as _, SYNC_TABLES_SQL, SyncField,
-    SyncGroup, Synced,
+    FieldPolicy, OfflineSyncServiceProvider, PullPipe, RegistersSyncModels as _, SYNC_TABLES_SQL,
+    SyncField, SyncGroup, SyncGroupResolver, Synced,
 };
 use serde_json::Value;
 
@@ -81,7 +86,89 @@ CREATE TABLE piles (
     updated_at timestamp(0) NOT NULL
 );
 CREATE TABLE pile_photos (id text PRIMARY KEY, pile_id text NOT NULL, caption text, removed_at timestamp(0));
+CREATE TABLE test_users (id bigint PRIMARY KEY, groups text NOT NULL);
 ";
+
+/// A user whose bearer token is their id, and whose groups are the JSON list in `test_users`.
+#[derive(Clone)]
+pub struct User {
+    pub id: i64,
+}
+
+impl Authenticatable for User {
+    type Id = i64;
+
+    fn auth_id(&self) -> i64 {
+        self.id
+    }
+
+    fn auth_password(&self) -> Option<&PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+#[singleton]
+pub struct Tokens;
+
+impl RequestGuard for Tokens {
+    type User = User;
+
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+        Ok(request
+            .bearer_token()
+            .and_then(|token| token.parse().ok())
+            .map(|id| User { id }))
+    }
+}
+
+#[singleton]
+pub struct Groups;
+
+impl SyncGroupResolver for Groups {
+    type User = User;
+
+    async fn groups_for(&self, user: &User) -> laravel::Result<Vec<String>> {
+        let id = user.id;
+        let groups = db::query!("SELECT groups FROM test_users WHERE id = {id}")
+            .scalar::<String>()
+            .await?
+            .unwrap_or_else(|| "[]".to_owned());
+
+        Ok(serde_json::from_str(&groups)?)
+    }
+}
+
+/// A pull pipe that hides the piles whose notes say `Hidden` from user 2.
+#[singleton]
+pub struct HiddenFromTwo;
+
+impl PullPipe<Pile> for HiddenFromTwo {
+    type User = User;
+
+    async fn pull(&self, user: &User, query: Builder<Pile>) -> laravel::Result<Builder<Pile>> {
+        Ok(if user.id == 2 {
+            query.filter(Pile::notes.is_distinct_from("Hidden"))
+        } else {
+            query
+        })
+    }
+}
+
+/// Gives the user with this id these groups from their next pull on.
+pub async fn set_groups(id: i64, groups: &[&str]) -> laravel::Result<()> {
+    let groups = serde_json::to_string(groups)?;
+    db::query!(
+        "INSERT INTO test_users (id, groups) VALUES ({id}, {groups}) ON CONFLICT (id) DO UPDATE SET groups = excluded.groups"
+    )
+    .insert()
+    .await?;
+
+    Ok(())
+}
 
 fn database_url(database: &str) -> String {
     let url =
@@ -104,7 +191,18 @@ fn configure(database_url: String, base_path: &str) -> Application {
             providers.add(OfflineSyncServiceProvider);
         })
         .with_services(|app| {
-            app.sync_models().add::<Pile>().add::<PilePhoto>();
+            app.sync_models()
+                .add::<Pile>()
+                .add::<PilePhoto>()
+                .pull_pipe::<Pile, HiddenFromTwo>();
+            app.discover(env!("CARGO_CRATE_NAME"));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route
+                    .middleware(Authenticate::via::<Tokens>())
+                    .group(laravel_offline_sync::routes::<Groups>);
+            });
         })
         .create()
 }
