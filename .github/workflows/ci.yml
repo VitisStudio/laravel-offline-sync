@@ -304,6 +304,8 @@ jobs:
         with:
           php-version: "8.4"
           extensions: pdo_mysql
+          # testbench serve runs php -S, which sees DB_* only through $_ENV, and testbench.yaml points at Postgres.
+          ini-values: variables_order=EGPCS
           coverage: none
 
       - name: Create the sync tables on MySQL 8.4 with the mysql client
