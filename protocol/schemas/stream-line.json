@@ -1,0 +1,39 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/stream-line.json",
+	"title": "One line of a GET /sync/bootstrap or POST /sync/load response",
+	"oneOf": [
+		{
+			"type": "object",
+			"properties": {
+				"table": {
+					"$ref": "common.json#/$defs/tableName"
+				},
+				"row": {
+					"$ref": "common.json#/$defs/row"
+				}
+			},
+			"required": [
+				"table",
+				"row"
+			],
+			"additionalProperties": false
+		},
+		{
+			"type": "object",
+			"properties": {
+				"cursor": {
+					"$ref": "common.json#/$defs/cursor"
+				},
+				"groups": {
+					"$ref": "common.json#/$defs/groupList"
+				}
+			},
+			"required": [
+				"cursor",
+				"groups"
+			],
+			"additionalProperties": false
+		}
+	]
+}

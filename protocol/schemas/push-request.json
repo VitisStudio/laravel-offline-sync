@@ -1,0 +1,167 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/push-request.json",
+	"title": "POST /sync/push request body",
+	"type": "object",
+	"properties": {
+		"cursor": {
+			"$ref": "common.json#/$defs/cursor"
+		},
+		"device": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 255
+		},
+		"changes": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/change"
+			}
+		},
+		"commands": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/command"
+			}
+		}
+	},
+	"required": [
+		"cursor",
+		"device",
+		"changes",
+		"commands"
+	],
+	"additionalProperties": false,
+	"$defs": {
+		"change": {
+			"oneOf": [
+				{
+					"type": "object",
+					"properties": {
+						"table": {
+							"$ref": "common.json#/$defs/tableName"
+						},
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"op": {
+							"const": "create"
+						},
+						"fields": {
+							"type": "object",
+							"propertyNames": {
+								"$ref": "common.json#/$defs/fieldName"
+							},
+							"additionalProperties": {
+								"type": "object",
+								"properties": {
+									"value": {}
+								},
+								"required": [
+									"value"
+								],
+								"additionalProperties": false
+							},
+							"minProperties": 1
+						}
+					},
+					"required": [
+						"table",
+						"id",
+						"op",
+						"fields"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"table": {
+							"$ref": "common.json#/$defs/tableName"
+						},
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"op": {
+							"const": "update"
+						},
+						"fields": {
+							"type": "object",
+							"propertyNames": {
+								"$ref": "common.json#/$defs/fieldName"
+							},
+							"additionalProperties": {
+								"type": "object",
+								"properties": {
+									"value": {},
+									"base": {
+										"$ref": "common.json#/$defs/version"
+									}
+								},
+								"required": [
+									"value",
+									"base"
+								],
+								"additionalProperties": false
+							},
+							"minProperties": 1
+						}
+					},
+					"required": [
+						"table",
+						"id",
+						"op",
+						"fields"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"table": {
+							"$ref": "common.json#/$defs/tableName"
+						},
+						"id": {
+							"$ref": "common.json#/$defs/recordId"
+						},
+						"op": {
+							"const": "delete"
+						}
+					},
+					"required": [
+						"table",
+						"id",
+						"op"
+					],
+					"additionalProperties": false
+				}
+			]
+		},
+		"command": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"$ref": "common.json#/$defs/recordId"
+				},
+				"seq": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"name": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+				},
+				"payload": {
+					"type": "object"
+				}
+			},
+			"required": [
+				"id",
+				"seq",
+				"name",
+				"payload"
+			],
+			"additionalProperties": false
+		}
+	}
+}

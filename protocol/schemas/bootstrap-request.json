@@ -1,0 +1,19 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/bootstrap-request.json",
+	"title": "GET /sync/bootstrap query parameters",
+	"type": "object",
+	"properties": {
+		"groups": {
+			"type": "string",
+			"pattern": "^[^,\\s]+(,[^,\\s]+)*$"
+		},
+		"schema": {
+			"$ref": "common.json#/$defs/queryInteger"
+		}
+	},
+	"required": [
+		"schema"
+	],
+	"additionalProperties": false
+}

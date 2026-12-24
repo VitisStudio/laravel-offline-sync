@@ -1,0 +1,19 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/pull-request.json",
+	"title": "GET /sync/pull query parameters",
+	"type": "object",
+	"properties": {
+		"cursor": {
+			"$ref": "common.json#/$defs/queryInteger"
+		},
+		"schema": {
+			"$ref": "common.json#/$defs/queryInteger"
+		}
+	},
+	"required": [
+		"cursor",
+		"schema"
+	],
+	"additionalProperties": false
+}
