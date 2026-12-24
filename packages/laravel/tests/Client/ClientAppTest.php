@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -22,7 +23,11 @@ it('migrates on SQLite without the sync migrations', function () {
 });
 
 it('registers no sync commands', function () {
-    expect(array_keys(Artisan::all()))->not->toContain('sync:install', 'sync:check', 'make:sync-fields');
+    expect(array_keys(Artisan::all()))->not->toContain('sync:install', 'sync:check', 'make:sync-fields', 'sync:prune');
+});
+
+it('schedules no prune', function () {
+    expect(collect(app(Schedule::class)->events())->map->command->filter(fn ($command) => str_contains($command, 'sync:prune'))->all())->toBe([]);
 });
 
 it('still boots a model that declares its synced fields', function () {
