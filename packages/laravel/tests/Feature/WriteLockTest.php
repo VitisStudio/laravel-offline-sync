@@ -13,14 +13,9 @@ use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Protocol;
 use VitisStudio\OfflineSync\Tests\Fixtures\Pile;
 
-// These tests need real commits, which other connections and processes can see, so they run
-// outside the RefreshDatabase transaction and leave the tables empty for the files that use it.
-beforeEach(function () {
-    $this->artisan('migrate:fresh');
-    config(['database.connections.observer' => config('database.connections.pgsql')]);
-});
+usesCommittedWrites();
 
-afterEach(fn () => DB::statement('TRUNCATE piles, sync_changes, sync_field_versions RESTART IDENTITY'));
+beforeEach(fn () => config(['database.connections.observer' => config('database.connections.pgsql')]));
 
 /**
  * The transaction boundaries and the statements the callback runs, in order, each statement
@@ -103,89 +98,38 @@ function runWriters(int $writers, int $saves, ?Closure $whileRunning = null): ar
     return ['seconds' => (hrtime(true) - $started) / 1e9, 'failed' => $failed];
 }
 
-it('takes the lock as the first statement of a save outside a transaction', function () {
-    $statements = statementsOf(fn () => Pile::create(['company_id' => 7, 'project_id' => 12]));
+it('takes the lock as the first statement of an OfflineSync::transaction', function () {
+    $statements = statementsOf(fn () => OfflineSync::transaction(fn () => DB::scalar("SELECT nextval('sync_version_seq')")));
 
-    expect($statements)->toBe(['BEGIN', 'SELECT pg_advisory_xact_lock(?)', 'insert into "piles"', 'WITH change AS', 'COMMIT']);
+    expect($statements)->toBe(['BEGIN', 'SELECT pg_advisory_xact_lock(?)', "SELECT nextval('sync_version_seq')", 'COMMIT']);
 });
 
-it('takes the lock once, before the first synced write, inside an outer DB::transaction', function () {
-    $statements = statementsOf(fn () => DB::transaction(function () {
-        Pile::count();
-        Pile::create(['company_id' => 7, 'project_id' => 12]);
-        Pile::create(['company_id' => 7, 'project_id' => 13]);
-    }));
-
-    expect($statements)->toBe([
-        'BEGIN',
-        'select count(*) as',
-        'SELECT pg_advisory_xact_lock(?)',
-        'SAVEPOINT', 'insert into "piles"', 'WITH change AS', 'RELEASE',
-        'SAVEPOINT', 'insert into "piles"', 'WITH change AS', 'RELEASE',
-        'COMMIT',
-    ]);
-});
-
-it('holds the lock until the outer transaction commits', function () {
+it('takes the lock only when the writing transaction commits', function () {
     $pid = DB::scalar('SELECT pg_backend_pid()');
+    $logged = fn () => DB::connection('observer')->table('sync_changes')->count();
 
-    $heldInside = DB::transaction(function () use ($pid) {
+    [$heldInside, $loggedInside] = DB::transaction(function () use ($pid, $logged) {
         Pile::create(['company_id' => 7, 'project_id' => 12]);
+        Pile::where('project_id', 12)->update(['status' => 'driven']);
 
-        return holdsSyncLock($pid);
+        return [holdsSyncLock($pid), $logged()];
     });
 
-    expect($heldInside)->toBeTrue()
-        ->and(holdsSyncLock($pid))->toBeFalse();
+    expect($heldInside)->toBeFalse()
+        ->and($loggedInside)->toBe(0)
+        ->and(holdsSyncLock($pid))->toBeFalse()
+        ->and($logged())->toBe(2);
 });
 
-it('takes the lock before the row locks of an OfflineSync::transaction', function () {
-    $pile = Pile::create(['company_id' => 7, 'project_id' => 12]);
-
-    $statements = statementsOf(fn () => OfflineSync::transaction(function () use ($pile) {
-        $locked = Pile::lockForUpdate()->find($pile->id);
-        $locked->update(['status' => 'driven']);
-    }));
-
-    expect($statements)->toBe([
-        'BEGIN',
-        'SELECT pg_advisory_xact_lock(?)',
-        'select * from',
-        'SAVEPOINT', 'update "piles" set', 'WITH change AS', 'RELEASE',
-        'COMMIT',
-    ]);
-});
-
-it('takes the lock again after a rollback to a savepoint released it', function () {
-    $pid = DB::scalar('SELECT pg_backend_pid()');
-    $heldAfterRollback = null;
-
-    $statements = statementsOf(function () use ($pid, &$heldAfterRollback) {
-        DB::transaction(function () use ($pid, &$heldAfterRollback) {
-            try {
-                DB::transaction(function () {
-                    Pile::create(['company_id' => 7, 'project_id' => 12]);
-
-                    throw new RuntimeException('undo the inner write');
-                });
-            } catch (RuntimeException) {
-            }
-
-            $heldAfterRollback = holdsSyncLock($pid);
-
-            Pile::create(['company_id' => 7, 'project_id' => 13]);
-        });
-    });
-
-    expect($heldAfterRollback)->toBeFalse()
-        ->and(array_count_values($statements)['SELECT pg_advisory_xact_lock(?)'])->toBe(2)
-        ->and(DB::table('sync_changes')->count())->toBe(1)
-        ->and(Pile::sole()->project_id)->toBe(13);
-});
-
-it('logs 1,000 saves from 10 processes with no gaps and no repeats in version', function () {
-    // Versions start at 1 and never skip here, so a snapshot whose count is below its highest
-    // version saw a later version commit before an earlier one, which a pull cursor would skip.
+/**
+ * Runs 10 writer processes of 100 saves each while this process takes snapshots of the log.
+ * Versions start at 1 and never skip here, so a snapshot whose count is below its highest
+ * version saw a later version commit before an earlier one, which a pull cursor would skip.
+ *
+ * @return array{seconds: float, failed: int, snapshots: int, outOfOrder: int}
+ */
+function watchTenWriters(): array
+{
     $snapshots = $outOfOrder = 0;
 
     $run = runWriters(writers: 10, saves: 100, whileRunning: function () use (&$snapshots, &$outOfOrder) {
@@ -196,13 +140,31 @@ it('logs 1,000 saves from 10 processes with no gaps and no repeats in version', 
 
     fwrite(STDOUT, sprintf("\n  10 writers x 100 saves: %.3f s, %d snapshots, %d out of order\n", $run['seconds'], $snapshots, $outOfOrder));
 
+    return [...$run, 'snapshots' => $snapshots, 'outOfOrder' => $outOfOrder];
+}
+
+it('logs 1,000 saves from 10 processes with no gaps, no repeats and no version out of commit order', function () {
+    $run = watchTenWriters();
+
     $log = DB::selectOne('SELECT count(*) AS rows, count(DISTINCT version) AS versions, min(version) AS first, max(version) AS last, count(DISTINCT record_id) AS records FROM sync_changes');
 
     expect($run['failed'])->toBe(0)
-        ->and($snapshots)->toBeGreaterThan(10)
-        ->and($outOfOrder)->toBe(0)
+        ->and($run['snapshots'])->toBeGreaterThan(10)
+        ->and($run['outOfOrder'])->toBe(0)
         ->and((array) $log)->toBe(['rows' => 1000, 'versions' => 1000, 'first' => 1, 'last' => 1000, 'records' => 1000])
         ->and(Pile::count())->toBe(1000);
+});
+
+it('sees versions commit out of order once the trigger takes no lock, so the check above can fail', function () {
+    $definition = DB::scalar("SELECT pg_get_functiondef('sync_log_change(text, text, text, text[], text[])'::regprocedure)");
+    $unlocked = str_replace('PERFORM pg_advisory_xact_lock(8027216031979037473);', '', $definition, $removed);
+    DB::unprepared($unlocked);
+
+    $run = watchTenWriters();
+
+    expect($removed)->toBe(1)
+        ->and($run['failed'])->toBe(0)
+        ->and($run['outOfOrder'])->toBeGreaterThan(0);
 });
 
 it('runs 20 parallel writers of raw saves within 5 seconds', function () {

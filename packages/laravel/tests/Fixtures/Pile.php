@@ -30,13 +30,6 @@ class Pile extends Model
         'hours' => FieldPolicy::Reject,
     ];
 
-    /******************************************/
-    /* Methods */
-    /******************************************/
-
-    /** @return list<string> */
-    public function syncGroups(): array
-    {
-        return ["company:{$this->company_id}", "project:{$this->project_id}"];
-    }
+    /** @var array<string, string> */
+    protected array $syncGroups = ['company' => 'company_id', 'project' => 'project_id'];
 }

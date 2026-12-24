@@ -25,13 +25,6 @@ class Install extends Model
         'name' => FieldPolicy::LastWriterWins,
     ];
 
-    /******************************************/
-    /* Methods */
-    /******************************************/
-
-    /** @return list<string> */
-    public function syncGroups(): array
-    {
-        return ["company:{$this->company_id}"];
-    }
+    /** @var array<string, string> */
+    protected array $syncGroups = ['company' => 'company_id'];
 }

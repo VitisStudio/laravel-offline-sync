@@ -1,0 +1,57 @@
+<?php
+
+namespace VitisStudio\OfflineSync\Drivers;
+
+use Closure;
+
+/**
+ * Everything about the version log that depends on the database. The app's writes never call
+ * the driver: a driver logs them in the database itself, so no write path can skip the log,
+ * and the driver alone decides when a change gets its version.
+ */
+interface SyncDriver
+{
+    /** The sync tables and the shared functions that every synced table's trigger calls. */
+    public function installSql(): string;
+
+    public function uninstallSql(): string;
+
+    /** Creates the table's trigger, or brings an existing one up to date with the model. */
+    public function triggerSql(SyncedTable $table): string;
+
+    public function dropTriggerSql(SyncedTable $table): string;
+
+    /** SQL that recreates the trigger as the database holds it now, or null when it has none. */
+    public function installedTriggerSql(SyncedTable $table): ?string;
+
+    public function triggerState(SyncedTable $table): TriggerState;
+
+    /**
+     * The groups of one stored row, computed as its trigger computes them.
+     *
+     * @return list<string>
+     */
+    public function rowGroups(SyncedTable $table, int|string $id): array;
+
+    /** The column type that stores a change's groups. */
+    public function groupsColumnType(): string;
+
+    /**
+     * A condition, with its bindings, that holds when the groups in $column share one with $groups.
+     *
+     * @param  list<string>  $groups
+     * @return array{string, list<string>}
+     */
+    public function groupsOverlap(string $column, array $groups): array;
+
+    /**
+     * Runs the callback in a transaction that writes versions in order with the log, for a
+     * write that takes a version without a synced table's trigger, such as a group change.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $callback
+     * @return T
+     */
+    public function transaction(Closure $callback): mixed;
+}

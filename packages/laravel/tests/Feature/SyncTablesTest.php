@@ -64,6 +64,13 @@ function syncTableShape(string $schema): array
             WHERE s.relnamespace = current_schema()::regnamespace AND s.relname LIKE 'sync\_%'
             ORDER BY s.relname
         "),
+        'functions' => $rows("
+            SELECT proname AS name, pg_get_function_identity_arguments(oid) AS arguments,
+                pg_get_function_result(oid) AS result, prosrc AS body
+            FROM pg_proc
+            WHERE pronamespace = current_schema()::regnamespace AND proname LIKE 'sync\_%'
+            ORDER BY proname
+        "),
     ];
 }
 
@@ -78,12 +85,14 @@ it('creates the sync tables exactly as protocol/sql/sync_tables.sql does', funct
     $actual = syncTableShape('public');
 
     expect($expected['tables'])->toHaveCount(5)
+        ->and($expected['functions'])->toHaveCount(3)
         ->and($actual)->toEqual($expected);
 });
 
-it('drops every sync table and the version sequence on rollback', function () {
+it('drops every sync table, the version sequence and the trigger functions on rollback', function () {
     $this->artisan('migrate:rollback')->assertSuccessful();
 
     expect(Schema::getTableListing(schema: 'public', schemaQualified: false))->not->toContain(...syncTableNames())
-        ->and(DB::scalar("SELECT to_regclass('sync_version_seq')"))->toBeNull();
+        ->and(DB::scalar("SELECT to_regclass('sync_version_seq')"))->toBeNull()
+        ->and(DB::scalar("SELECT count(*) FROM pg_proc WHERE proname LIKE 'sync\\_%'"))->toBe(0);
 });

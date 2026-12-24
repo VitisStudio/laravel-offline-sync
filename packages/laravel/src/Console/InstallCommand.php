@@ -3,6 +3,7 @@
 namespace VitisStudio\OfflineSync\Console;
 
 use Illuminate\Console\Command;
+use VitisStudio\OfflineSync\Facades\OfflineSync;
 
 class InstallCommand extends Command
 {
@@ -12,6 +13,8 @@ class InstallCommand extends Command
 
     public function handle(): int
     {
+        OfflineSync::driver();
+
         $this->call('vendor:publish', ['--tag' => 'offline-sync-config']);
 
         return $this->call('migrate', ['--force' => $this->option('force')]);

@@ -1,6 +1,5 @@
 <?php
 
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use VitisStudio\OfflineSync\Pipes\Pull\PullQuery;
@@ -10,12 +9,9 @@ use VitisStudio\OfflineSync\Tests\Fixtures\Pile;
 use VitisStudio\OfflineSync\Tests\Workbench\GroupsFromUser;
 use VitisStudio\OfflineSync\Tests\Workbench\User;
 
-uses(RefreshDatabase::class);
+usesCommittedWrites();
 
 beforeEach(function () {
-    // Sequences ignore the RefreshDatabase rollback. Without the restart, a test would start
-    // with versions missing below its oldest change, and the pull would rightly answer reset.
-    DB::statement('ALTER SEQUENCE sync_version_seq RESTART');
     config(['offline-sync.models' => [Pile::class => []], 'offline-sync.resolver' => GroupsFromUser::class]);
 });
 
@@ -127,22 +123,6 @@ it('lists a soft-deleted record as deleted', function () {
     expect(pull($user, $cursor)->json('changes.piles'))->toBe(['upserted' => [], 'deleted' => [$pile->id]]);
 });
 
-it('lists a record whose newest logged groups left the user\'s groups as deleted', function () {
-    $user = syncUser(['project:1']);
-    $pile = Pile::create(['company_id' => 7, 'project_id' => 1]);
-    $cursor = pull($user, 0)->json('cursor');
-
-    // The log shape the pull relies on for a move: a row with the old groups, so holders of
-    // the old groups list the record, then a row whose groups are the record's current ones.
-    Pile::withoutEvents(fn () => $pile->update(['project_id' => 2]));
-    DB::table('sync_changes')->insert([
-        ['table_name' => 'piles', 'record_id' => $pile->id, 'op' => 'update', 'groups' => '{company:7,project:1}'],
-        ['table_name' => 'piles', 'record_id' => $pile->id, 'op' => 'update', 'groups' => '{company:7,project:2}'],
-    ]);
-
-    expect(pull($user, $cursor)->json('changes.piles'))->toBe(['upserted' => [], 'deleted' => [$pile->id]]);
-});
-
 it('lists a record that the app moved out of the user\'s groups as deleted', function () {
     $user = syncUser(['project:1']);
     $pile = Pile::create(['company_id' => 7, 'project_id' => 1]);
@@ -151,7 +131,7 @@ it('lists a record that the app moved out of the user\'s groups as deleted', fun
     $pile->update(['project_id' => 2]);
 
     expect(pull($user, $cursor)->json('changes.piles'))->toBe(['upserted' => [], 'deleted' => [$pile->id]]);
-})->skip('The PHP observer logs a move as one row with the old and new groups together, so the newest row does not say the record left. The version log written by triggers (#23) must end a move with a row of the current groups.');
+});
 
 it('reports joined and left groups after the cursor, and again after a lost response', function () {
     $user = syncUser(['company:7', 'project:1']);
@@ -228,7 +208,7 @@ it('never lists a Syncable model that is not in config', function () {
         ->and($pull->json('cursor'))->toBe(2);
 });
 
-it('refuses to pull while a configured model has no syncGroups()', function () {
+it('refuses to pull while a configured model has no sync trigger', function () {
     $user = syncUser(['company:7']);
     Pile::create(['company_id' => 7, 'project_id' => 1]);
     config(['offline-sync.models' => [Pile::class => [], Crew::class => []]]);

@@ -72,7 +72,7 @@ The request body matches [`schemas/seed-request.json`](schemas/seed-request.json
 | `records[].fields` | Field values. A field that is absent takes its default. |
 | `records[].deleted` | Optional. When `true`, the server soft-deletes the record after it creates it. |
 
-The server writes each record through its normal app write path, as one app write. Each write therefore takes the advisory lock, gets a new version, writes a `sync_changes` row, and updates `sync_field_versions`. A record with `deleted: true` takes two writes. The seed writes no `sync_user_groups` rows, because the server writes them when it recomputes a user's groups at the start of a pull or a bootstrap.
+The server writes each record through its normal app write path, as one app write. Each write's trigger therefore takes the advisory lock at commit, gets a new version, writes a `sync_changes` row, and updates `sync_field_versions`. A record with `deleted: true` takes two writes. The seed writes no `sync_user_groups` rows, because the server writes them when it recomputes a user's groups at the start of a pull or a bootstrap.
 
 The server applies the whole seed in one transaction. An unknown table, an unknown field, an id that exists, or a user key that exists gets 422, and the server writes nothing.
 

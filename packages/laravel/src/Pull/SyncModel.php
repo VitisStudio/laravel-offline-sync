@@ -3,7 +3,10 @@
 namespace VitisStudio\OfflineSync\Pull;
 
 use Illuminate\Database\Eloquent\Model;
-use VitisStudio\OfflineSync\Concerns\Syncable;
+use LogicException;
+use VitisStudio\OfflineSync\Drivers\SyncedTable;
+use VitisStudio\OfflineSync\Drivers\TriggerState;
+use VitisStudio\OfflineSync\Facades\OfflineSync;
 
 /** One entry of config('offline-sync.models'), checked against the fail-closed rule. */
 final readonly class SyncModel
@@ -32,19 +35,27 @@ final readonly class SyncModel
         }
 
         if (! $this->logsChanges()) {
-            return ["{$this->class} has no syncGroups() and does not use ".Syncable::class.', so its writes never reach sync_changes with their groups.'];
+            return ["{$this->class} has no current sync trigger, so its writes do not reach sync_changes with their groups. Run make:sync-fields for it and migrate."];
         }
 
         return [];
     }
 
     /**
-     * Whether the model's writes reach sync_changes with their groups. The one place that knows
-     * how the log is written, so a log written by database triggers swaps only this check.
+     * Whether the model's writes reach sync_changes with their groups: its table has the trigger
+     * that its `$sync` and `$syncGroups` compile to. A stale trigger logs the wrong fields or groups.
      */
     private function logsChanges(): bool
     {
-        return in_array(Syncable::class, class_uses_recursive($this->class));
+        $model = new $this->class;
+
+        try {
+            $table = SyncedTable::of($model);
+        } catch (LogicException) {
+            return false;
+        }
+
+        return OfflineSync::driver($model->getConnectionName())->triggerState($table) === TriggerState::Current;
     }
 
     public function table(): string

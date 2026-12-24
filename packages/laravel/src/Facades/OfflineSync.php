@@ -3,19 +3,18 @@
 namespace VitisStudio\OfflineSync\Facades;
 
 use Illuminate\Support\Facades\Facade;
-use VitisStudio\OfflineSync\Log\VersionLog;
+use VitisStudio\OfflineSync\SyncManager;
 
 /**
+ * @method static \VitisStudio\OfflineSync\Drivers\SyncDriver driver(?string $connection = null)
  * @method static mixed transaction(\Closure $callback, ?string $connection = null)
- * @method static int bulkUpdate(\Illuminate\Database\Eloquent\Builder $query, array $values)
- * @method static int record(\Illuminate\Database\Eloquent\Model $model, \VitisStudio\OfflineSync\Enums\ChangeOperation $op, array $fields, array $groups)
  *
- * @see VersionLog
+ * @see SyncManager
  */
 class OfflineSync extends Facade
 {
     protected static function getFacadeAccessor(): string
     {
-        return VersionLog::class;
+        return SyncManager::class;
     }
 }

@@ -3,7 +3,6 @@
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
-use VitisStudio\OfflineSync\Protocol;
 use VitisStudio\OfflineSync\Tests\Fixtures\Pile;
 use VitisStudio\OfflineSync\Tests\Workbench\GroupsFromUser;
 use VitisStudio\OfflineSync\Tests\Workbench\User;
@@ -25,7 +24,7 @@ afterEach(function () {
         $process->stop(0);
     }
     WriterProcesses::$started = [];
-    DB::statement('TRUNCATE piles, sync_changes, sync_field_versions, sync_user_groups, test_users RESTART IDENTITY');
+    emptyTables();
 });
 
 /** Writers that a failed test left running, so their open transactions cannot block the cleanup. */
@@ -54,22 +53,6 @@ function waitForOutput(Process $process, string $text): void
     expect($process->getOutput())->toContain($text, $process->getErrorOutput());
 }
 
-/** Polls pg_locks until some backend waits for the sync lock. */
-function waitForLockWaiter(): void
-{
-    $deadline = microtime(true) + 10;
-
-    do {
-        // Reading a process's output is also what sends it the input written so far.
-        array_map(fn (Process $process) => $process->getOutput(), WriterProcesses::$started);
-        $waiting = DB::table('pg_locks')->where(['locktype' => 'advisory', 'granted' => false])
-            ->whereRaw('(classid::bigint << 32) | objid::bigint = ?', [Protocol::LOCK_KEY])->exists();
-        usleep(10_000);
-    } while (! $waiting && microtime(true) < $deadline);
-
-    expect($waiting)->toBeTrue('No writer ever waited for the sync lock.');
-}
-
 /** @return list<string> */
 function pulledIds(User $user, int $cursor, ?int &$next = null): array
 {
@@ -79,34 +62,31 @@ function pulledIds(User $user, int $cursor, ?int &$next = null): array
     return array_column($pull->json('changes.piles.upserted') ?? [], 'id');
 }
 
-it('never moves the cursor past a version that commits after a later writer started', function () {
+it('gives a write its version only at commit, so a pull never passes a write still open', function () {
     $user = User::create(['key' => 'alice', 'groups' => ['company:1', 'company:2'], 'api_token' => 'alice']);
     pulledIds($user, 0, $cursor);
 
+    // Writer one writes first and holds its transaction open while writer two commits.
     $one = startWriter(company: 1, mode: 'hold');
     waitForOutput($one['process'], 'wrote');
     $two = startWriter(company: 2, mode: 'commit');
-    waitForLockWaiter();
+    $two['input']->close();
+    $two['process']->wait();
+    waitForOutput($two['process'], 'committed');
 
-    // Writer one holds version N open and writer two waits behind it, so this pull sees neither.
     $during = pulledIds($user, $cursor, $afterDuring);
 
     $one['input']->write("commit\n");
     $one['input']->close();
-    $two['input']->close();
     $one['process']->wait();
-    $two['process']->wait();
     waitForOutput($one['process'], 'committed');
-    waitForOutput($two['process'], 'committed');
 
     $next = pulledIds($user, $afterDuring, $final);
-    $versions = DB::table('sync_changes')->orderBy('version')->pluck('version')->all();
 
-    expect($during)->toBe([])
-        ->and($afterDuring)->toBe($cursor)
-        // Writer one saved company 1's pile, and the pull lists changes in version order.
-        ->and($next)->toBe(Pile::orderBy('company_id')->pluck('id')->all())
-        ->and($final)->toBe(max($versions));
+    expect($during)->toBe([Pile::where('company_id', 2)->value('id')])
+        ->and($next)->toBe([Pile::where('company_id', 1)->value('id')])
+        ->and($afterDuring)->toBeLessThan($final)
+        ->and($final)->toBe((int) DB::table('sync_changes')->max('version'));
 });
 
 it('would skip the earlier version if a writer took no lock, which is what the test above guards', function () {
@@ -116,8 +96,11 @@ it('would skip the earlier version if a writer took no lock, which is what the t
     $user = User::create(['key' => 'alice', 'groups' => ['company:1', 'company:2'], 'api_token' => 'alice']);
     pulledIds($user, 0, $cursor);
     $insert = "INSERT INTO sync_changes (table_name, record_id, op, groups) VALUES ('piles', ?, 'create', ?::text[]) RETURNING version";
-    $first = Pile::withoutEvents(fn () => Pile::create(['company_id' => 1, 'project_id' => 1]));
-    $second = Pile::withoutEvents(fn () => Pile::create(['company_id' => 2, 'project_id' => 1]));
+    // The test writes these two log rows by hand, as a writer that took no lock would.
+    DB::statement('ALTER TABLE piles DISABLE TRIGGER piles_sync');
+    $first = Pile::create(['company_id' => 1, 'project_id' => 1]);
+    $second = Pile::create(['company_id' => 2, 'project_id' => 1]);
+    DB::statement('ALTER TABLE piles ENABLE TRIGGER piles_sync');
 
     $writer = DB::connection('writer');
     $writer->beginTransaction();
