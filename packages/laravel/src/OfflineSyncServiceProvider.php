@@ -4,6 +4,7 @@ namespace VitisStudio\OfflineSync;
 
 use Illuminate\Broadcasting\BroadcastManager;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\ServiceProvider;
 use LogicException;
 use VitisStudio\OfflineSync\Commands\CommandStore;
@@ -13,6 +14,7 @@ use VitisStudio\OfflineSync\Console\MakeSyncFieldsCommand;
 use VitisStudio\OfflineSync\Console\NudgeCommand;
 use VitisStudio\OfflineSync\Console\PruneCommand;
 use VitisStudio\OfflineSync\Console\SchemaCommand;
+use VitisStudio\OfflineSync\Console\StampCommand;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Groups\SyncGroupResolver;
 use VitisStudio\OfflineSync\Nudge\NudgeStore;
@@ -53,9 +55,17 @@ class OfflineSyncServiceProvider extends ServiceProvider
                 __DIR__.'/../config/offline-sync.php' => config_path('offline-sync.php'),
             ], 'offline-sync-config');
 
-            $this->commands([CheckCommand::class, InstallCommand::class, MakeSyncFieldsCommand::class, NudgeCommand::class, PruneCommand::class, SchemaCommand::class]);
+            $this->commands([CheckCommand::class, InstallCommand::class, MakeSyncFieldsCommand::class, NudgeCommand::class, PruneCommand::class, SchemaCommand::class, StampCommand::class]);
         }
 
-        $this->callAfterResolving(Schedule::class, fn (Schedule $schedule) => $schedule->command('sync:prune')->daily());
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+            $schedule->command('sync:prune')->daily();
+
+            // Postgres versions each write as it commits. MySQL numbers writes after their commit,
+            // and this catches the ones that no pull, push or nudge has numbered yet.
+            if (DB::connection()->getDriverName() === 'mysql') {
+                $schedule->command('sync:stamp')->everyMinute();
+            }
+        });
     }
 }

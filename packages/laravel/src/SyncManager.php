@@ -4,7 +4,9 @@ namespace VitisStudio\OfflineSync;
 
 use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Support\Facades\DB;
+use VitisStudio\OfflineSync\Drivers\MySqlDriver;
 use VitisStudio\OfflineSync\Drivers\PostgresDriver;
 use VitisStudio\OfflineSync\Drivers\SyncDriver;
 use VitisStudio\OfflineSync\Drivers\UnsupportedDatabase;
@@ -19,8 +21,34 @@ final class SyncManager
 
         return match ($db->getDriverName()) {
             'pgsql' => new PostgresDriver($db),
+            'mysql' => self::mySql($db),
+            'mariadb' => throw UnsupportedDatabase::mariaDb($db->getName()),
             default => throw UnsupportedDatabase::driver($db->getName(), $db->getDriverName()),
         };
+    }
+
+    /** MariaDB answers to the mysql driver name too, so the server's own version decides. */
+    private static function mySql(MySqlConnection $db): MySqlDriver
+    {
+        if ($db->isMaria()) {
+            throw UnsupportedDatabase::mariaDb($db->getName());
+        }
+
+        $version = $db->getServerVersion();
+
+        if (version_compare(preg_replace('/^(\d+\.\d+\.\d+).*$/', '$1', $version), MySqlDriver::MINIMUM_VERSION, '<')) {
+            throw UnsupportedDatabase::mySqlVersion($db->getName(), $version);
+        }
+
+        return new MySqlDriver($db);
+    }
+
+    /** Runs after an Eloquent write to a synced model on the connection, in a server app. */
+    public function written(?string $connection = null): void
+    {
+        if (config('offline-sync.server')) {
+            $this->driver($connection)->written();
+        }
     }
 
     /**

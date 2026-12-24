@@ -166,6 +166,9 @@ final readonly class PostgresDriver implements SyncDriver
         });
     }
 
+    /** The deferred trigger versions each write as it commits. */
+    public function written(): void {}
+
     /** A connection of its own, because LISTEN holds a session that the app's queries must not share. */
     public function changeFeed(): ChangeFeed
     {
