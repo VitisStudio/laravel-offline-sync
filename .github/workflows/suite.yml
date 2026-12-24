@@ -1,0 +1,41 @@
+name: Suite
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The suite's own tests, then the smoke scenario against the stub server.
+  suite:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: conformance
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          tools: composer
+          coverage: none
+
+      - name: Validate composer.json
+        run: composer validate --strict
+
+      - name: Install the suite
+        run: composer install --no-interaction --no-progress
+
+      - name: Run the suite's own tests
+        run: vendor/bin/pest --testsuite=self --colors=never
+
+      - name: Run the smoke scenario against the stub server
+        run: scripts/check-stubs
