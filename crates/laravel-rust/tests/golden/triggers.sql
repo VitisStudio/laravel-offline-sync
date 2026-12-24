@@ -28,6 +28,9 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "piles_sync_log"();
 
 DROP TRIGGER IF EXISTS "piles_sync_truncate" ON "piles";
 CREATE TRIGGER "piles_sync_truncate" BEFORE TRUNCATE ON "piles" FOR EACH STATEMENT EXECUTE FUNCTION sync_refuse_truncate();
+DELETE FROM sync_record_groups WHERE table_name = 'piles';
+INSERT INTO sync_record_groups (table_name, record_id, groups)
+SELECT 'piles', t."id"::text, array_remove("piles_sync_groups"(t), NULL) FROM "piles" t;
 -- pile_photos
 CREATE OR REPLACE FUNCTION "pile_photos_sync_groups"(new "pile_photos") RETURNS text[] LANGUAGE sql STABLE AS $sync$
 SELECT ARRAY['public', 'project:' || ((SELECT project_id FROM piles WHERE id = NEW.pile_id)), 'o''brien:' || new."pile_id"]::text[]
@@ -55,3 +58,6 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "pile_photos_sync_lo
 
 DROP TRIGGER IF EXISTS "pile_photos_sync_truncate" ON "pile_photos";
 CREATE TRIGGER "pile_photos_sync_truncate" BEFORE TRUNCATE ON "pile_photos" FOR EACH STATEMENT EXECUTE FUNCTION sync_refuse_truncate();
+DELETE FROM sync_record_groups WHERE table_name = 'pile_photos';
+INSERT INTO sync_record_groups (table_name, record_id, groups)
+SELECT 'pile_photos', t."id"::text, array_remove("pile_photos_sync_groups"(t), NULL) FROM "pile_photos" t;

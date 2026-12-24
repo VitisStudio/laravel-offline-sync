@@ -16,10 +16,28 @@ pub enum TriggerState {
     Current,
 }
 
-/// The table's groups function, log function, row trigger and truncate trigger. Running it again
-/// brings an existing trigger up to date.
+/// The table's groups function, log function, row trigger and truncate trigger, then the current
+/// groups of the rows already in the table, so a bootstrap finds rows written before the trigger
+/// or under another groups declaration. `CREATE TRIGGER` holds off writes to the table until these
+/// statements commit, so none is missed. Running it again brings an existing trigger up to date.
 #[must_use]
 pub fn trigger_sql(table: &SyncedTable) -> String {
+    let [groups, ..] = names(table);
+    let name = literal(table.table);
+    let key = identifier(table.key);
+    let qualified = identifier(table.table);
+
+    format!(
+        "{}
+DELETE FROM sync_record_groups WHERE table_name = {name};
+INSERT INTO sync_record_groups (table_name, record_id, groups)
+SELECT {name}, t.{key}::text, array_remove({groups}(t), NULL) FROM {qualified} t;",
+        log_trigger_sql(table)
+    )
+}
+
+/// The trigger alone, as the PHP package's `PostgresDriver::logTriggerSql` writes it.
+fn log_trigger_sql(table: &SyncedTable) -> String {
     let [groups, log, trigger, truncate] = names(table);
     let qualified = identifier(table.table);
     let groups_body = groups_body(table);
