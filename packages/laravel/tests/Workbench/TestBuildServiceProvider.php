@@ -14,7 +14,7 @@ class TestBuildServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        if (! env('OFFLINE_SYNC_TEST_BUILD')) {
+        if (! self::enabled()) {
             return;
         }
 
@@ -29,7 +29,7 @@ class TestBuildServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        if (! env('OFFLINE_SYNC_TEST_BUILD')) {
+        if (! self::enabled()) {
             return;
         }
 
@@ -40,5 +40,14 @@ class TestBuildServiceProvider extends ServiceProvider
         Route::post('_sync-test/await', [TestBuildController::class, 'await']);
         Route::post('_sync-test/release', [TestBuildController::class, 'release']);
         Route::post('_sync-test/groups', [TestBuildController::class, 'groups']);
+    }
+
+    /**
+     * Testbench turns putenv off while it boots, so env() sees only $_SERVER and $_ENV. Under the
+     * built-in server with variables_order=GPCS both lack the process environment, and getenv() does not.
+     */
+    private static function enabled(): bool
+    {
+        return filter_var(env('OFFLINE_SYNC_TEST_BUILD') ?? getenv('OFFLINE_SYNC_TEST_BUILD'), FILTER_VALIDATE_BOOL);
     }
 }
