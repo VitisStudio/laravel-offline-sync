@@ -8,7 +8,7 @@ use Opis\JsonSchema\Validator;
 final class Schemas
 {
 	/** The prefix of every schema `$id`, served from this checkout instead of the network. */
-	private const string ID_PREFIX = 'https://raw.githubusercontent.com/VitisStudio/offline-sync/main/';
+	private const string ID_PREFIX = 'https://raw.githubusercontent.com/VitisStudio/laravel-offline-sync/main/';
 
 	private static ?Validator $validator = null;
 

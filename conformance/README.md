@@ -15,7 +15,7 @@ The suite checks every request it sends and every response it gets against the J
 	SYNC_BASE_URL=http://127.0.0.1:8000 vendor/bin/pest --testsuite=scenarios
 	```
 
-For `laravel-php`, from `packages/laravel` with Postgres running:
+For `laravel-php`, from the repository root with Postgres running:
 
 ```sh
 export OFFLINE_SYNC_TEST_BUILD=true

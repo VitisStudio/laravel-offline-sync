@@ -1,6 +1,8 @@
 # laravel-offline-sync
 
-The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, nudges devices when their groups change, exports its schema for clients, and gives apps a test kit.
+The Laravel PHP server for an offline sync protocol. Clients keep a local copy of the data, edit it with no signal, and sync later. The server merges changes field by field, so two people who edit different fields of one record both keep their changes.
+
+Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, nudges devices when their groups change, exports its schema for clients, and gives apps a test kit.
 
 Version 1 supports Postgres 16, and MySQL 8.0.17 or later (tested on 8.0.33 and 8.4). MariaDB is not supported, because it has no multi-valued index for the sync groups.
 
@@ -192,10 +194,48 @@ vendor/bin/pest
 vendor/bin/pint --test
 ```
 
-The schema tests load `protocol/sql/sync_tables.sql` and `protocol/schemas/` from the monorepo, so the tests run there and not in the split repo. The bootstrap probe and the seeding route tests start `testbench serve` on port 8773, or on `SYNC_PROBE_PORT`.
+The schema tests read `protocol/sql/sync_tables.sql`, `protocol/sql/mysql/sync_tables.sql`, `protocol/protocol.md` and `protocol/schemas/` from this repository, so run them from a checkout. The bootstrap probe and the seeding route tests start `testbench serve` on port 8773, or on `SYNC_PROBE_PORT`.
 
 The conformance suite runs against the test build: `testbench serve` with `OFFLINE_SYNC_TEST_BUILD=true`, which adds the fixture models and the seeding routes under `/_sync-test`. The test build lives in `tests/Workbench`, which ships in no install. It stays off when `APP_ENV` is `production`, and every seeding route answers 404.
 
+## Repository layout
+
+This repository holds the Composer package `vitisstudio/laravel-offline-sync` at its root, and three folders that the package's download leaves out:
+
+| Folder | Holds | Published as |
+| --- | --- | --- |
+| `protocol/` | The protocol document, JSON Schemas, example payloads, and the sync table DDL | Not published |
+| `conformance/` | The conformance suite, which tests a server over HTTP | Not published |
+| `crates/laravel-rust/` | The Laravel Rust server | The crate `laravel-offline-sync` |
+
+Start with [`protocol/protocol.md`](protocol/protocol.md). A server is correct when it passes the suite in [`conformance/`](conformance/README.md). `.gitattributes` marks these folders, the tests and the dev config `export-ignore`, so `composer require` downloads only `src/`, `config/`, `database/`, `routes/`, `composer.json`, this README and the license. The package reads no file from `protocol/` at runtime: it ships its own install SQL in `database/sql/`, and a test checks that `database/sql/mysql.sql` matches `protocol/sql/mysql/sync_tables.sql`.
+
+### Protocol checks
+
+The `CI` workflow runs these checks on every pull request. Run them from the repository root.
+
+```sh
+composer validate --strict
+protocol/scripts/validate-examples
+psql -v ON_ERROR_STOP=1 -1 -f protocol/sql/sync_tables.sql
+```
+
+`validate-examples` needs [uv](https://docs.astral.sh/uv/). The SQL check needs an empty Postgres 16 database. CI also loads `protocol/sql/mysql/sync_tables.sql` into MySQL 8.4 with `mysql < protocol/sql/mysql/sync_tables.sql`.
+
+### The Rust crate
+
+`crates/laravel-rust/sql/sync_tables.sql` is a symlink to `protocol/sql/sync_tables.sql`. `cargo package` follows it and ships the file, so the published crate embeds the protocol's DDL with no copy to keep in step. Run the crate's checks from its folder against an empty Postgres 16 database:
+
+```sh
+cd crates/laravel-rust
+cargo fmt --check && cargo clippy --all-targets -- -D warnings
+DATABASE_URL=postgres://postgres@127.0.0.1/sync cargo test
+DATABASE_URL=postgres://postgres@127.0.0.1/sync cargo run --example test_app -- migrate --force
+DATABASE_URL=postgres://postgres@127.0.0.1/sync DB_MAX_CONNECTIONS=20 cargo run --example test_app -- sync:write-piles --writers 10 --saves 100
+```
+
+The tests need a user that may create databases: the version log tests each make one, because the triggers fire at commit and `#[laravel::test]` never commits. `tests/golden/triggers.sql` is the trigger SQL that this package's `src/Drivers/PostgresDriver.php` writes for the test fixtures. Rewrite it with `php tests/golden/triggers.php > tests/golden/triggers.sql` when the PHP generator changes.
+
 ## License
 
-MIT.
+MIT. See [`LICENSE`](LICENSE).

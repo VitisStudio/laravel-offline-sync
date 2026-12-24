@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 description = "Offline sync for Laravel Rust apps: the server side of the offline sync protocol."
 license = "MIT"
-repository = "https://github.com/VitisStudio/offline-sync"
+repository = "https://github.com/VitisStudio/laravel-offline-sync"
 keywords = ["laravel", "offline", "sync"]
 categories = ["web-programming", "database"]
 

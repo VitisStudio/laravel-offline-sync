@@ -1,0 +1,11 @@
+# Composer downloads the package from a git archive, so leave out what it does not need at runtime.
+/.github export-ignore
+/conformance export-ignore
+/crates export-ignore
+/protocol export-ignore
+/tests export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/phpunit.xml export-ignore
+/pint.json export-ignore
+/testbench.yaml export-ignore
