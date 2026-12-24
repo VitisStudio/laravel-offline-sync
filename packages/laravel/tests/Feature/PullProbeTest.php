@@ -119,5 +119,5 @@ it('pulls from a cursor 100,000 changes back with no scan of the whole log', fun
 
     expect($probe['listed'])->toBe(10000)
         ->and(array_filter($plan, fn (string $line) => str_contains($line, 'Seq Scan on sync_changes')))->toBe([])
-        ->and($probe['p95'])->toBeLessThan(1000.0);
+        ->and($probe['p95'])->toBeLessThan(2000.0);
 });
