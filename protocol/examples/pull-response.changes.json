@@ -1,0 +1,36 @@
+{
+	"cursor": 14,
+	"reset": false,
+	"groups": {
+		"joined": [
+			"crew:3"
+		],
+		"left": [
+			"project:9"
+		]
+	},
+	"changes": {
+		"piles": {
+			"upserted": [
+				{
+					"id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+					"status": "driven",
+					"notes": "Refusal at 30 ft",
+					"hours": 6,
+					"_field_versions": {
+						"status": 13,
+						"notes": 12,
+						"hours": 14
+					},
+					"_groups": [
+						"company:7",
+						"project:12"
+					]
+				}
+			],
+			"deleted": [
+				"01JFZ8T3M6Q2W9D4H7K1N5R8VC"
+			]
+		}
+	}
+}

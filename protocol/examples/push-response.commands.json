@@ -1,0 +1,22 @@
+{
+	"changes": [],
+	"commands": [
+		{
+			"id": "01JFZ8V1B4N7Q0S3U6W9Y2A5C8",
+			"status": "done",
+			"result": {
+				"punched": 2
+			}
+		},
+		{
+			"id": "01JFZ8V1B4N7Q0S3U6W9Y2A5C9",
+			"status": "refused",
+			"reason": "business_rule",
+			"message": "Crew member 42 is already punched in."
+		},
+		{
+			"id": "01JFZ8V1B4N7Q0S3U6W9Y2A5CA",
+			"status": "pending"
+		}
+	]
+}

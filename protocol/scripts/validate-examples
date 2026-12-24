@@ -1,0 +1,122 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["jsonschema==4.23.0"]
+# ///
+"""Validate every protocol example against its schema.
+
+Checks, each of which fails the run:
+- every example named <schema>.<case>.json is valid against schemas/<schema>.json,
+  and a stream example is a list of stream-line.json lines that ends with the end line;
+- every example whose case starts with "invalid-" fails that check;
+- every request and response schema has at least one valid example;
+- the valid push-response examples use every Outcome, RejectionReason and CommandStatus value;
+- each enum table in protocol.md lists the same wire values as common.json.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMAS = ROOT / "schemas"
+EXAMPLES = ROOT / "examples"
+STREAMS = {"bootstrap-response", "load-response"}
+SHARED = {"common", "stream-line"}
+ENUMS = ["FieldPolicy", "Outcome", "RejectionReason", "ChangeOperation", "CommandStatus", "LoadStrategy"]
+COVERED = {"outcome": "Outcome", "reason": "RejectionReason", "status": "CommandStatus"}
+
+schemas = {path.stem: json.loads(path.read_text()) for path in sorted(SCHEMAS.glob("*.json"))}
+registry = Registry().with_resources((schema["$id"], Resource.from_contents(schema)) for schema in schemas.values())
+
+
+def errors(schema_name, instance):
+	validator = Draft202012Validator(schemas[schema_name], registry=registry)
+	return [f"{'/'.join(map(str, error.absolute_path)) or '(root)'}: {error.message}" for error in validator.iter_errors(instance)]
+
+
+def check(name, document):
+	if name in STREAMS:
+		if not isinstance(document, list) or not document:
+			return ["a stream example must be a non-empty array of lines"]
+		problems = []
+		for number, line in enumerate(document, 1):
+			problems += [f"line {number}: {problem}" for problem in errors("stream-line", line)]
+			is_end = isinstance(line, dict) and "cursor" in line
+			if is_end != (number == len(document)):
+				problems.append(f"line {number}: the end line must be the last line, and only the last line")
+		return problems
+	if name not in schemas or name in SHARED:
+		return [f"no request or response schema named {name}.json"]
+	return errors(name, document)
+
+
+def values(document, key):
+	if isinstance(document, dict):
+		for k, v in document.items():
+			if k == key and isinstance(v, str):
+				yield v
+			yield from values(v, key)
+	elif isinstance(document, list):
+		for item in document:
+			yield from values(item, key)
+
+
+def documented_enum(text, enum):
+	section = re.search(rf"^### `{enum}`\n(.*?)(?=^#)", text + "\n#", re.M | re.S)
+	if not section:
+		return None
+	return set(re.findall(r"^\| `\w+` \| `(\w+)` \|$", section.group(1), re.M))
+
+
+failures = []
+for name, schema in schemas.items():
+	try:
+		Draft202012Validator.check_schema(schema)
+	except Exception as error:
+		failures.append(f"FAIL schemas/{name}.json is not a valid 2020-12 schema: {error}")
+used = set()
+seen = {key: set() for key in COVERED}
+
+for path in sorted(EXAMPLES.glob("*.json")):
+	name, _, case = path.stem.partition(".")
+	expect_valid = not case.startswith("invalid-")
+	problems = check(name, json.loads(path.read_text())) if case else ["example name must be <schema>.<case>.json"]
+	if expect_valid and problems:
+		failures.append(f"FAIL {path.name}")
+		failures += [f"  {problem}" for problem in problems]
+	elif not expect_valid and not problems:
+		failures.append(f"FAIL {path.name}: a negative fixture passed validation")
+	else:
+		print(f"ok   {path.name}" + ("" if expect_valid else f" (rejected: {problems[0]})"))
+	if expect_valid and not problems:
+		used.add("stream-line" if name in STREAMS else name)
+		if name == "push-response":
+			for key in COVERED:
+				seen[key].update(values(json.loads(path.read_text()), key))
+
+for name in sorted(set(schemas) - SHARED - used):
+	failures.append(f"FAIL schemas/{name}.json has no valid example")
+if "stream-line" not in used:
+	failures.append("FAIL schemas/stream-line.json has no valid stream example")
+
+for key, enum in COVERED.items():
+	missing = set(schemas["common"]["$defs"][enum]["enum"]) - seen[key]
+	if missing:
+		failures.append(f"FAIL no valid push-response example uses {enum} {sorted(missing)}")
+
+protocol = (ROOT / "protocol.md").read_text()
+for enum in ENUMS:
+	schema_values = set(schemas["common"]["$defs"][enum]["enum"])
+	doc_values = documented_enum(protocol, enum)
+	if doc_values != schema_values:
+		failures.append(f"FAIL protocol.md lists {enum} as {sorted(doc_values or [])}, common.json as {sorted(schema_values)}")
+
+if failures:
+	print("\n".join(failures))
+	sys.exit(1)
+print("All examples match their schemas.")

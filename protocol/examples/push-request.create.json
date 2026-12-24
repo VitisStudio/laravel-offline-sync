@@ -1,0 +1,23 @@
+{
+	"cursor": 14,
+	"device": "01JFZ8RZ5X3E8M0G2A6C9T4Y1P",
+	"changes": [
+		{
+			"table": "piles",
+			"id": "01JFZ8T3M6Q2W9D4H7K1N5R8VC",
+			"op": "create",
+			"fields": {
+				"install_id": {
+					"value": "01JFZ8W6E2H5K8M1P4R7T0V3X6"
+				},
+				"status": {
+					"value": "planned"
+				},
+				"notes": {
+					"value": ""
+				}
+			}
+		}
+	],
+	"commands": []
+}

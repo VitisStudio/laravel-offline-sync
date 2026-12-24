@@ -1,0 +1,35 @@
+{
+	"cursor": 14,
+	"device": "01JFZ8RZ5X3E8M0G2A6C9T4Y1P",
+	"changes": [
+		{
+			"table": "piles",
+			"id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+			"op": "update",
+			"fields": {
+				"notes": {
+					"value": "Refusal at 28 ft",
+					"base": 12
+				},
+				"hours": {
+					"value": 7,
+					"base": 12
+				}
+			}
+		}
+	],
+	"commands": [
+		{
+			"id": "01JFZ8V1B4N7Q0S3U6W9Y2A5C8",
+			"seq": 3,
+			"name": "crew.punch",
+			"payload": {
+				"crew_member_ids": [
+					"41",
+					"42"
+				],
+				"type": "in"
+			}
+		}
+	]
+}

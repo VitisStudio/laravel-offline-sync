@@ -1,0 +1,20 @@
+{
+	"changes": [
+		{
+			"table": "piles",
+			"id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+			"fields": {
+				"notes": {
+					"outcome": "applied",
+					"version": 15
+				},
+				"approved_at": {
+					"outcome": "overridden",
+					"version": 15,
+					"server_value": null
+				}
+			}
+		}
+	],
+	"commands": []
+}

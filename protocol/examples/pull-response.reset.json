@@ -1,0 +1,9 @@
+{
+	"cursor": 80211,
+	"reset": true,
+	"groups": {
+		"joined": [],
+		"left": []
+	},
+	"changes": {}
+}
