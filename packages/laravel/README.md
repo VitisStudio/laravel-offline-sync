@@ -1,6 +1,6 @@
 # laravel-offline-sync
 
-The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, and nudges devices when their groups change.
+The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, nudges devices when their groups change, exports its schema for clients, and gives apps a test kit.
 
 Version 1 supports Postgres 16 only.
 
@@ -112,6 +112,48 @@ When `sync:nudge` is not running, nothing breaks. Devices still sync after a loc
 
 `sync:prune`, which the package schedules daily, deletes `sync_changes` rows older than `retention_days` (30 by default) and records the highest version it deleted in `sync_prunes`. A pull whose cursor is below that version gets `reset: true`. Run the scheduler, `php artisan schedule:work` or a cron entry for `schedule:run`, for the prune to happen.
 
+## Schema export
+
+`php artisan sync:schema` prints the synced tables and commands as JSON for a client, in the shape of `protocol/schemas/sync-schema.json`: each table's primary key, its synced fields with their `FieldPolicy` wire values, its load strategy and keys, the command names and the schema version.
+
+```sh
+php artisan sync:schema > storage/app/sync-schema.json
+```
+
+It reads only the model classes and the config, so it runs without a database. It fails for a configured model that does not use `Syncable` or declares no `$syncGroups`.
+
+## Testing your app
+
+`VitisStudio\OfflineSync\Testing\InteractsWithSync` adds sync assertions to the app's own tests. They call the app's own `/sync` routes as the given user, through the guard of the first `auth:` middleware in `route.middleware`.
+
+```php
+use App\Models\Pile;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use VitisStudio\OfflineSync\Testing\InteractsWithSync;
+
+uses(RefreshDatabase::class, InteractsWithSync::class);
+
+it('fails closed', function () {
+    $this->assertFailsClosed();
+});
+
+it('keeps companies apart', function () {
+    $alice = User::factory()->forCompany(1)->create();
+    $bob = User::factory()->forCompany(2)->create();
+    Pile::factory()->for($alice->company)->create();
+    Pile::factory()->for($bob->company)->create();
+
+    $this->assertIsolated($alice, $bob);
+});
+```
+
+- `assertFailsClosed()` fails unless the group resolver resolves, at least one model is synced, and every synced model declares its groups, has a current sync trigger, and has a push pipe, its own or a global one.
+- `assertIsolated($userA, $userB)` pulls from cursor 0 as each user. It fails if either pulls a row outside their own groups, or if either sees no row the other cannot see. For one such row per table, it pushes an update as the other user and fails unless the push comes back `rejected` with `out_of_scope`. Seed at least one row that only each user's groups hold.
+- `syncPull($user, $cursor)` and `syncPush($user, $changes, $commands)` return the `TestResponse` of a pull or a push, for the app's own assertions.
+
+A test inside a transaction, as with `RefreshDatabase`, never commits, so the sync triggers would never log its writes. Before each pull or push the kit runs `SET CONSTRAINTS ALL IMMEDIATE`, which logs them at once. That holds the sync lock until the test's transaction ends, which only matters to a test that writes from a second connection.
+
 ## What gets logged
 
 Postgres writes the log, so every write to a synced table reaches `sync_changes` at commit: `save()`, `saveQuietly()`, `delete()`, `deleteQuietly()`, `Model::insert()`, `upsert()`, query builder `update()` and `delete()`, and raw SQL. No wrapper or helper is needed. A rolled-back transaction logs nothing.
@@ -134,7 +176,9 @@ vendor/bin/pest
 vendor/bin/pint --test
 ```
 
-The schema test loads `protocol/sql/sync_tables.sql` from the monorepo, so the tests run there and not in the split repo.
+The schema tests load `protocol/sql/sync_tables.sql` and `protocol/schemas/` from the monorepo, so the tests run there and not in the split repo. The bootstrap probe and the seeding route tests start `testbench serve` on port 8773, or on `SYNC_PROBE_PORT`.
+
+The conformance suite runs against the test build: `testbench serve` with `OFFLINE_SYNC_TEST_BUILD=true`, which adds the fixture models and the seeding routes under `/_sync-test`. The test build lives in `tests/Workbench`, which ships in no install. It stays off when `APP_ENV` is `production`, and every seeding route answers 404.
 
 ## License
 
