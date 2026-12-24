@@ -2,7 +2,6 @@
 
 namespace VitisStudio\OfflineSync\Concerns;
 
-use Illuminate\Database\Eloquent\SoftDeletes;
 use LogicException;
 use ReflectionProperty;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
@@ -13,11 +12,10 @@ use VitisStudio\OfflineSync\Facades\OfflineSync;
  * Makes a model synced. The model declares `protected array $sync`, mapping each synced field
  * to a FieldPolicy case, and `protected array $syncGroups`, which `make:sync-fields` compiles
  * into the table's trigger. The trigger logs every write to the table, however it is made.
+ * A model that also uses SoftDeletes syncs its soft deletes, and any other model its hard deletes.
  */
 trait Syncable
 {
-    use SoftDeletes;
-
     public static function bootSyncable(): void
     {
         $sync = property_exists(static::class, 'sync') ? (new ReflectionProperty(static::class, 'sync'))->getDefaultValue() : null;

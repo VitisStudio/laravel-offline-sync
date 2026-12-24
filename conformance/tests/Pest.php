@@ -81,3 +81,22 @@ function streamed(Stream $stream, string $id): ?object
 
 	return null;
 }
+
+/** Skips the scenario on a server whose `SYNC_WITHOUT` lists the feature, which it does not have yet. */
+function requires(string $feature): void
+{
+	if (in_array($feature, explode(',', (string) getenv('SYNC_WITHOUT')), true)) {
+		test()->markTestSkipped("The server under test has no {$feature} yet.");
+	}
+}
+
+/**
+ * A seed record of the `pile_checks` fixture table, a check of the pile with this id. The table has no `deleted_at`.
+ *
+ * @param array<string, mixed> $fields
+ * @return array{table: string, id: string, fields: array<string, mixed>}
+ */
+function check(string $id, string $pileId, array $fields = []): array
+{
+	return ['table' => 'pile_checks', 'id' => $id, 'fields' => ['pile_id' => $pileId, ...$fields]];
+}

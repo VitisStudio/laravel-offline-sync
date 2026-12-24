@@ -4,6 +4,7 @@ namespace VitisStudio\OfflineSync\Tests\Fixtures;
 
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use VitisStudio\OfflineSync\Concerns\Syncable;
 use VitisStudio\OfflineSync\Enums\FieldPolicy;
 
@@ -11,6 +12,7 @@ use VitisStudio\OfflineSync\Enums\FieldPolicy;
 class Rig extends Model
 {
     use HasUlids;
+    use SoftDeletes;
     use Syncable;
 
     /******************************************/

@@ -262,7 +262,7 @@ final readonly class MySqlDriver implements SyncDriver
     {
         $name = self::literal($table->table);
         $key = self::identifier($table->key);
-        $deletedAt = self::identifier($table->deletedAt);
+        $deleted = $table->deletedAt === null ? 'false, false' : 'OLD.'.self::identifier($table->deletedAt).' IS NOT NULL, NEW.'.self::identifier($table->deletedAt).' IS NOT NULL';
         $fields = 'JSON_ARRAY('.implode(', ', array_map(self::literal(...), $table->fields)).')';
         $changed = implode(",\n\t", array_map(
             fn (string $field) => 'IF(CAST(NEW.'.self::identifier($field).' AS binary) <=> CAST(OLD.'.self::identifier($field).' AS binary), NULL, '.self::literal($field).')',
@@ -271,7 +271,7 @@ final readonly class MySqlDriver implements SyncDriver
 
         return [
             "{$table->table}_sync_insert" => ['INSERT', "CALL sync_log_change({$name}, NEW.{$key}, 'create', {$this->groups($table, 'NEW.')}, {$fields})"],
-            "{$table->table}_sync_update" => ['UPDATE', "CALL sync_log_update({$name}, NEW.{$key}, OLD.{$deletedAt} IS NOT NULL, NEW.{$deletedAt} IS NOT NULL,\n\t{$this->groups($table, 'OLD.')},\n\t{$this->groups($table, 'NEW.')},\n\tJSON_ARRAY(\n\t{$changed}\n\t))"],
+            "{$table->table}_sync_update" => ['UPDATE', "CALL sync_log_update({$name}, NEW.{$key}, {$deleted},\n\t{$this->groups($table, 'OLD.')},\n\t{$this->groups($table, 'NEW.')},\n\tJSON_ARRAY(\n\t{$changed}\n\t))"],
             "{$table->table}_sync_delete" => ['DELETE', "CALL sync_log_change({$name}, OLD.{$key}, 'delete', {$this->groups($table, 'OLD.')}, JSON_ARRAY())"],
         ];
     }

@@ -2,6 +2,7 @@
 
 namespace VitisStudio\OfflineSync\Tests\Workbench;
 
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,6 +16,7 @@ use Symfony\Component\Console\Output\NullOutput;
 use VitisStudio\OfflineSync\Console\PruneCommand;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
+use VitisStudio\OfflineSync\Tests\Fixtures\PileCheck;
 use VitisStudio\OfflineSync\Tests\Fixtures\PilePhoto;
 
 /** The seeding contract of conformance/README.md. */
@@ -30,13 +32,13 @@ class TestBuildController
         // MySQL has no TRUNCATE trigger, and its versions come from sync_sequence.
         DB::unprepared(DB::getDriverName() === 'mysql'
             ? <<<'SQL'
-                TRUNCATE test_users; TRUNCATE piles; TRUNCATE pile_photos; TRUNCATE sync_changes; TRUNCATE sync_field_versions;
+                TRUNCATE test_users; TRUNCATE piles; TRUNCATE pile_photos; TRUNCATE pile_checks; TRUNCATE sync_changes; TRUNCATE sync_field_versions;
                 TRUNCATE sync_mutations; TRUNCATE sync_commands; TRUNCATE sync_user_groups; TRUNCATE sync_record_groups; TRUNCATE sync_prunes;
                 UPDATE sync_sequence SET version = 0;
                 SQL
             : <<<'SQL'
                 SET session_replication_role = replica;
-                TRUNCATE test_users, piles, pile_photos, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes RESTART IDENTITY;
+                TRUNCATE test_users, piles, pile_photos, pile_checks, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes RESTART IDENTITY;
                 SET session_replication_role = DEFAULT;
                 SQL);
 
@@ -154,7 +156,7 @@ class TestBuildController
             $users[$user['key']] = ['id' => (string) $created->id, 'token' => $created->api_token];
         }
 
-        $tables = ['piles' => ConformancePile::class, 'pile_photos' => PilePhoto::class];
+        $tables = ['piles' => ConformancePile::class, 'pile_photos' => PilePhoto::class, 'pile_checks' => PileCheck::class];
 
         foreach ($seed['records'] ?? [] as $record) {
             $class = $tables[$record['table']] ?? throw new InvalidArgumentException("{$record['table']} is not a fixture table.");
@@ -164,7 +166,7 @@ class TestBuildController
                 throw new InvalidArgumentException('Unknown fields: '.implode(', ', $unknown).'.');
             }
 
-            if ($class::withTrashed()->whereKey($record['id'])->exists()) {
+            if ($class::query()->withoutGlobalScope(SoftDeletingScope::class)->whereKey($record['id'])->exists()) {
                 throw new InvalidArgumentException("The {$record['table']} record {$record['id']} exists.");
             }
 

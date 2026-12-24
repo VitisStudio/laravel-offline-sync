@@ -30,6 +30,7 @@ use VitisStudio\OfflineSync\Enums\FieldPolicy;
 class Pile extends Model
 {
     use HasUlids;
+    use SoftDeletes;
     use Syncable;
 
     protected array $sync = [
@@ -53,7 +54,7 @@ php artisan make:sync-fields Pile
 php artisan migrate
 ```
 
-The migration adds `deleted_at` when the table lacks it and installs the table's sync trigger, which `protocol/protocol.md` describes under "Triggers write the log at commit". Run `make:sync-fields` again whenever `$sync` or `$syncGroups` changes. It writes a migration only when the trigger is missing or stale, and that migration's `down()` restores the trigger it replaced. The pull and `sync:check` refuse a configured model whose trigger is not current.
+`SoftDeletes` is optional. With it, a delete sets `deleted_at`, and the migration adds that column when the table lacks it. Without it, a delete removes the row, and a client's later edit of the row still gets `deleted_on_server`. The migration installs the table's sync trigger, which `protocol/protocol.md` describes under "Triggers write the log at commit". Run `make:sync-fields` again whenever `$sync` or `$syncGroups` changes. It writes a migration only when the trigger is missing or stale, and that migration's `down()` restores the trigger it replaced. The pull and `sync:check` refuse a configured model whose trigger is not current.
 
 ## Loading
 

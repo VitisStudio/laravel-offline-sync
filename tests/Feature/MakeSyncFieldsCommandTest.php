@@ -11,6 +11,7 @@ use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Tests\Fixtures\Crew;
 use VitisStudio\OfflineSync\Tests\Fixtures\Machine;
 use VitisStudio\OfflineSync\Tests\Fixtures\Pile;
+use VitisStudio\OfflineSync\Tests\Fixtures\PileCheck;
 use VitisStudio\OfflineSync\Tests\Fixtures\Rig;
 
 usesCommittedWrites();
@@ -52,6 +53,23 @@ it('writes a migration that adds a nullable deleted_at and a trigger that logs t
         ->and(fieldVersions($rig->id))->toBe(['name' => 2])
         ->and(fn () => Rig::create(['pile_id' => 'no-such-pile', 'name' => 'Crane 3']))->toThrow(QueryException::class, 'has no sync groups')
         ->and(Rig::count())->toBe(1);
+});
+
+it('adds no deleted_at for a model without SoftDeletes, and its trigger logs updates and hard deletes', function () {
+    DB::unprepared(OfflineSync::driver()->dropTriggerSql(SyncedTable::of(new PileCheck)));
+
+    $this->artisan('make:sync-fields', ['model' => PileCheck::class])->assertSuccessful();
+    migrateGenerated();
+
+    $pile = Pile::create(['company_id' => 7, 'project_id' => 12]);
+    $check = PileCheck::create(['pile_id' => $pile->id, 'result' => 'pass']);
+    $check->update(['result' => 'fail']);
+    $check->delete();
+
+    expect(file_get_contents(syncFieldMigrations()[0]))->not->toContain('softDeletes')
+        ->and(Schema::hasColumn('pile_checks', 'deleted_at'))->toBeFalse()
+        ->and(array_column(array_slice(loggedChanges(), 1), 'op'))->toBe(['create', 'update', 'delete'])
+        ->and(OfflineSync::driver()->triggerState(SyncedTable::of(new PileCheck)))->toBe(TriggerState::Current);
 });
 
 it('writes nothing for a table that already has every column and a current trigger', function () {
