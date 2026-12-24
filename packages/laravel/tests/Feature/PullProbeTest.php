@@ -7,12 +7,9 @@ use VitisStudio\OfflineSync\Tests\Workbench\User;
 
 // The pull probe of plan L3: 1,000,000 sync_changes rows across 500 groups, pulled from a cursor
 // 100 changes back. The planner needs fresh statistics, so the rows commit and get ANALYZE.
-beforeEach(function () {
-    $this->artisan('migrate:fresh');
-    config(['offline-sync.models' => [Pile::class => []], 'offline-sync.resolver' => GroupsFromUser::class]);
-});
+usesCommittedWrites();
 
-afterEach(fn () => DB::statement('TRUNCATE piles, sync_changes, sync_field_versions, sync_user_groups, test_users RESTART IDENTITY'));
+beforeEach(fn () => config(['offline-sync.models' => [Pile::class => []], 'offline-sync.resolver' => GroupsFromUser::class]));
 
 /**
  * The scan nodes and timing of EXPLAIN ANALYZE for the one statement that a pull from $cursor runs.
@@ -39,8 +36,11 @@ it('pulls from a cursor 100 changes back in under 50 ms at p95, with 1,000,000 c
     $seeded = hrtime(true);
 
     // 100,000 piles in 500 projects; change i rewrites pile i % 100,000, in that pile's project.
+    // The seed writes the log itself, so the piles trigger is off while it inserts the piles.
+    DB::statement('ALTER TABLE piles DISABLE TRIGGER piles_sync');
     DB::statement("INSERT INTO piles (id, company_id, project_id, status, created_at, updated_at)
         SELECT lpad(i::text, 26, '0'), 1, i % 500, 'driven', now(), now() FROM generate_series(0, 99999) AS i");
+    DB::statement('ALTER TABLE piles ENABLE TRIGGER piles_sync');
     DB::statement("INSERT INTO sync_changes (table_name, record_id, op, groups)
         SELECT 'piles', lpad((i % 100000)::text, 26, '0'), 'update', ARRAY['project:' || (i % 500)] FROM generate_series(1, 1000000) AS i");
     DB::statement("INSERT INTO sync_field_versions (table_name, record_id, field, version)

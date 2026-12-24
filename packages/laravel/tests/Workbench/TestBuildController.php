@@ -9,6 +9,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 
 /** The seeding contract of conformance/README.md. */
@@ -16,8 +17,16 @@ class TestBuildController
 {
     public function reset(): Response
     {
-        // RESTART IDENTITY also restarts sync_version_seq, which sync_changes.version owns.
-        DB::statement('TRUNCATE test_users, piles, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups RESTART IDENTITY');
+        // RESTART IDENTITY also restarts sync_version_seq, which sync_changes.version owns. The
+        // piles trigger refuses TRUNCATE, which skips the log, so the reset turns triggers off.
+        DB::unprepared(<<<'SQL'
+            SET session_replication_role = replica;
+            TRUNCATE test_users, piles, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups RESTART IDENTITY;
+            SET session_replication_role = DEFAULT;
+            SQL);
+
+        // The fixture migrations install the trigger of the Pile fixture, which syncs fewer fields.
+        DB::unprepared(OfflineSync::driver()->triggerSql(SyncedTable::of(new ConformancePile)));
 
         return response()->noContent();
     }

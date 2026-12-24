@@ -5,16 +5,21 @@ namespace VitisStudio\OfflineSync\Console;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Schema;
+use LogicException;
+use VitisStudio\OfflineSync\Drivers\SyncedTable;
+use VitisStudio\OfflineSync\Drivers\TriggerState;
+use VitisStudio\OfflineSync\Facades\OfflineSync;
 
 /**
- * protocol.md asks two things of a synced table: a string id primary key, which a migration
- * cannot safely retrofit, and a nullable deleted_at, which this command adds.
+ * protocol.md asks three things of a synced table: a string id primary key, which a migration
+ * cannot safely retrofit, a nullable deleted_at, and the trigger that logs every write to it.
+ * This command writes a migration that adds whichever of the last two is missing or stale.
  */
 class MakeSyncFieldsCommand extends Command
 {
     protected $signature = 'make:sync-fields {model : The model class, such as App\Models\Pile or Pile}';
 
-    protected $description = 'Create a migration that adds the columns a synced model table needs';
+    protected $description = 'Create a migration that adds the column and the trigger a synced model table needs';
 
     /** Postgres types whose values reach PHP and the wire as strings. */
     private const array STRING_KEY_TYPES = ['varchar', 'bpchar', 'text', 'uuid'];
@@ -39,16 +44,34 @@ class MakeSyncFieldsCommand extends Command
             return self::FAILURE;
         }
 
-        $deletedAt = method_exists($model, 'getDeletedAtColumn') ? $model->getDeletedAtColumn() : 'deleted_at';
+        try {
+            $synced = SyncedTable::of($model);
+        } catch (LogicException $e) {
+            $this->components->error($e->getMessage());
 
-        if (Schema::hasColumn($table, $deletedAt)) {
-            $this->components->info("{$table} already has every column the protocol needs.");
+            return self::FAILURE;
+        }
+
+        $columns = [...$synced->fields, ...array_filter($synced->groups, fn ($value, $name) => is_string($name) && SyncedTable::isColumn($value), ARRAY_FILTER_USE_BOTH)];
+        $missing = array_values(array_filter($columns, fn (string $column) => ! Schema::hasColumn($table, $column)));
+
+        if ($missing !== []) {
+            $this->components->error("{$table} has no column ".implode(', ', $missing).', which the model syncs.');
+
+            return self::FAILURE;
+        }
+
+        $driver = OfflineSync::driver($model->getConnectionName());
+        $addDeletedAt = ! Schema::hasColumn($table, $synced->deletedAt);
+
+        if (! $addDeletedAt && $driver->triggerState($synced) === TriggerState::Current) {
+            $this->components->info("{$table} already has every column the protocol needs and a current sync trigger.");
 
             return self::SUCCESS;
         }
 
         $path = database_path('migrations/'.date('Y_m_d_His')."_add_sync_fields_to_{$table}_table.php");
-        file_put_contents($path, $this->migration($table, $deletedAt));
+        file_put_contents($path, $this->migration($table, $synced->deletedAt, $addDeletedAt, $driver->triggerSql($synced), $driver->installedTriggerSql($synced) ?? $driver->dropTriggerSql($synced)));
 
         $this->components->info("Migration [{$path}] created.");
 
@@ -67,32 +90,35 @@ class MakeSyncFieldsCommand extends Command
         return null;
     }
 
-    private function migration(string $table, string $deletedAt): string
+    /** The down() restores the trigger the table had before, or drops the new one. */
+    private function migration(string $table, string $deletedAt, bool $addDeletedAt, string $up, string $down): string
     {
-        return <<<PHP
+        $addColumn = $addDeletedAt ? "\n        Schema::table('{$table}', fn (Blueprint \$table) => \$table->softDeletes('{$deletedAt}'));\n" : '';
+        $dropColumn = $addDeletedAt ? "\n        Schema::table('{$table}', fn (Blueprint \$table) => \$table->dropSoftDeletes('{$deletedAt}'));" : '';
+
+        return strtr(<<<'PHP'
             <?php
 
-            use Illuminate\Database\Migrations\Migration;
-            use Illuminate\Database\Schema\Blueprint;
-            use Illuminate\Support\Facades\Schema;
+            use Illuminate\Database\Migrations\Migration;{BLUEPRINT}
+            use Illuminate\Support\Facades\DB;{SCHEMA}
 
             return new class extends Migration
             {
                 public function up(): void
-                {
-                    Schema::table('{$table}', function (Blueprint \$table) {
-                        \$table->softDeletes('{$deletedAt}');
-                    });
+                {{ADD}
+                    DB::unprepared(<<<'SQL'
+            {UP}
+            SQL);
                 }
 
                 public function down(): void
                 {
-                    Schema::table('{$table}', function (Blueprint \$table) {
-                        \$table->dropSoftDeletes('{$deletedAt}');
-                    });
+                    DB::unprepared(<<<'SQL'
+            {DOWN}
+            SQL);{DROP}
                 }
             };
 
-            PHP;
+            PHP, ['{BLUEPRINT}' => $addDeletedAt ? "\nuse Illuminate\\Database\\Schema\\Blueprint;" : '', '{SCHEMA}' => $addDeletedAt ? "\nuse Illuminate\\Support\\Facades\\Schema;" : '', '{ADD}' => $addColumn, '{UP}' => $up, '{DOWN}' => $down, '{DROP}' => $dropColumn]);
     }
 }
