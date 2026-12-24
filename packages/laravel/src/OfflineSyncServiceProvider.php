@@ -11,6 +11,7 @@ use VitisStudio\OfflineSync\Console\InstallCommand;
 use VitisStudio\OfflineSync\Console\MakeSyncFieldsCommand;
 use VitisStudio\OfflineSync\Console\NudgeCommand;
 use VitisStudio\OfflineSync\Console\PruneCommand;
+use VitisStudio\OfflineSync\Console\SchemaCommand;
 use VitisStudio\OfflineSync\Groups\SyncGroupResolver;
 
 class OfflineSyncServiceProvider extends ServiceProvider
@@ -41,7 +42,7 @@ class OfflineSyncServiceProvider extends ServiceProvider
                 __DIR__.'/../config/offline-sync.php' => config_path('offline-sync.php'),
             ], 'offline-sync-config');
 
-            $this->commands([CheckCommand::class, InstallCommand::class, MakeSyncFieldsCommand::class, NudgeCommand::class, PruneCommand::class]);
+            $this->commands([CheckCommand::class, InstallCommand::class, MakeSyncFieldsCommand::class, NudgeCommand::class, PruneCommand::class, SchemaCommand::class]);
         }
 
         $this->callAfterResolving(Schedule::class, fn (Schedule $schedule) => $schedule->command('sync:prune')->daily());

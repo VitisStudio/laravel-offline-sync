@@ -492,6 +492,18 @@ A client that pulls before it pushes, and keeps its own unsent values through a 
 
 For a left group, the client deletes the local rows whose `_groups` hold only groups that it left. Rows with unsent changes stay on the device. Their push gets `out_of_scope`, and the user sees the refusal.
 
+## Schema export
+
+A server exports its synced tables and commands as one JSON document that matches [`sync-schema.json`](schemas/sync-schema.json), so a client can build its local tables without reading the server's code. `laravel-php` prints it with `php artisan sync:schema`.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | The schema version that each request sends as `schema`. |
+| `tables.<table>.key` | The table's primary key column. |
+| `tables.<table>.fields` | Each synced field, with its `FieldPolicy` wire value. |
+| `tables.<table>.load` | The table's `LoadStrategy` wire value, and the index keys a load may ask for its rows by. |
+| `commands` | The name of each command the server accepts. |
+
 ## Sync tables
 
 The protocol fixes these tables, so every server creates the same ones. [`sql/sync_tables.sql`](sql/sync_tables.sql) holds the Postgres 16 DDL. Version 1 supports Postgres only as the server database.
