@@ -2,7 +2,7 @@
 
 The Laravel PHP server for the offline sync protocol. Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, nudges devices when their groups change, exports its schema for clients, and gives apps a test kit.
 
-Version 1 supports Postgres 16 only.
+Version 1 supports Postgres 16, and MySQL 8.0.17 or later (tested on 8.0.33 and 8.4). MariaDB is not supported, because it has no multi-valued index for the sync groups.
 
 ## Install
 
@@ -11,11 +11,11 @@ composer require vitisstudio/laravel-offline-sync
 php artisan sync:install
 ```
 
-`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the six sync tables that `protocol/sql/sync_tables.sql` defines. Running it again changes nothing. On a connection that is not Postgres, it stops with `UnsupportedDatabase` before it creates anything.
+`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the sync tables that `protocol/sql/sync_tables.sql` defines for Postgres, or `protocol/sql/mysql/sync_tables.sql` for MySQL. Running it again changes nothing. On a connection that is neither, on MariaDB, or on MySQL before 8.0.17, it stops with `UnsupportedDatabase` before it creates anything.
 
 ### In a client app
 
-A client app that requires this package only for the model declarations (`$sync`, `FieldPolicy`, `ChangeOperation`, `Syncable`) sets `OFFLINE_SYNC_SERVER=false`, or `'server' => false` in `config/offline-sync.php`. The package then adds no `/sync` routes, no migrations and no commands, so `php artisan migrate` works on any database. On a server the switch stays on, its default, and a database other than Postgres still stops the migration with `UnsupportedDatabase`.
+A client app that requires this package only for the model declarations (`$sync`, `FieldPolicy`, `ChangeOperation`, `Syncable`) sets `OFFLINE_SYNC_SERVER=false`, or `'server' => false` in `config/offline-sync.php`. The package then adds no `/sync` routes, no migrations and no commands, so `php artisan migrate` works on any database. On a server the switch stays on, its default, and an unsupported database still stops the migration with `UnsupportedDatabase`.
 
 ## Synced models
 
@@ -106,6 +106,8 @@ stopwaitsecs=10
 
 It stops on SIGTERM or SIGINT within a second. When it loses the database it reports the error, reconnects every second, and then nudges for every change since the last version it handled, so the notifies missed while it was down are not lost. LISTEN needs a session of its own, so point the database connection at Postgres or a session-mode pooler, not a transaction-mode PgBouncer.
 
+MySQL has no LISTEN, so on MySQL `sync:nudge` polls every 100 ms. Each poll stamps first (see [MySQL](#mysql)), so raw SQL writes nudge too, within about 100 ms of their commit.
+
 When `sync:nudge` is not running, nothing breaks. Devices still sync after a local save, when the connection comes back and when the app returns to the foreground. Only the nudge is lost: a process that starts fresh begins from the newest version and does not replay the changes made while it was stopped.
 
 ## Log retention
@@ -160,15 +162,28 @@ Postgres writes the log, so every write to a synced table reaches `sync_changes`
 
 - `TRUNCATE` of a synced table fails, because it would skip the log. Delete the rows instead. A test suite that resets its tables with `TRUNCATE`, such as one that uses `DatabaseTruncation`, can run the reset with `SET session_replication_role = replica`, as this package's tests do.
 - `SET CONSTRAINTS ALL IMMEDIATE` is not supported in app code. It fires the sync triggers early, which keeps the log correct but lets writers deadlock. The push endpoint uses it only after its last row lock, to read its own versions before it commits.
+- On MySQL, `TRUNCATE` skips the log and nothing refuses it, because MySQL has no `TRUNCATE` trigger. Delete the rows instead. A foreign key from a guard table would refuse it, but it would also refuse `DROP TABLE` in the app's own migrations, so the package does not add one.
 - `OfflineSync::transaction()` runs a callback in a transaction that takes the sync lock first. Only a write that draws a version without a synced table needs it, such as the package's own group changes. Inside it, take no row lock on a synced table.
 
 ## Database drivers
 
-Everything database-specific about the log sits behind `VitisStudio\OfflineSync\Drivers\SyncDriver`, chosen by the connection's driver name through `OfflineSync::driver()`. `PostgresDriver` is the only driver. A driver owns the shared install SQL, each table's trigger DDL and its state, a stored row's groups, the groups column type and its overlap condition, the version-ordered transaction, and the change feed that wakes `sync:nudge`. The app's writes never call the driver, so the driver alone decides when a change gets its version.
+Everything database-specific about the log sits behind `VitisStudio\OfflineSync\Drivers\SyncDriver`, chosen by the connection's driver name through `OfflineSync::driver()`. `PostgresDriver` and `MySqlDriver` implement it, and each builds the stores that hold the pull, push, nudge and command statements for its database. A driver owns the shared install SQL, each table's trigger DDL and its state, a stored row's groups, the groups column type and its overlap condition, the version-ordered transaction, and the change feed that wakes `sync:nudge`. The app's writes never call the driver, so the driver alone decides when a change gets its version.
+
+## MySQL
+
+MySQL has no deferred trigger and no lock that ends with the commit, so on MySQL the order of versions comes after the commit instead.
+
+- Each synced table gets three `AFTER` triggers, one per event. Each appends a change with no version to `sync_changes`, with the fields it changed. `make:sync-fields` writes them, and swaps them under `LOCK TABLES`, so no write lands unlogged in between.
+- A stamper numbers the committed changes in insert order under the sync lock, a row lock on `sync_sequence`, and moves their fields' versions. A change whose transaction is still open holds the row lock of its own insert, so the stamper skips it (`SKIP LOCKED`) until a later stamp. A change gets its version only once it has committed, so a pull cursor never skips one.
+- The stamper runs after each Eloquent write to a synced model commits, at the start of every pull, bootstrap and load, inside every push after the row lock and before the merge, on every poll of `sync:nudge`, and every minute from `sync:stamp`, which the package schedules on MySQL. A write that fires no model event, such as `saveQuietly()`, a builder `update()` or raw SQL, gets its version at the next of these.
+- A push reads its own versions back by an id it puts in the session variable `@offline_sync_push`, which the triggers copy into `sync_changes.push_id`. No other session sees that variable.
+- The sync groups are a JSON array under a multi-valued index. A group key is at most 255 characters on MySQL.
+- The push, the stamps and `OfflineSync::transaction()` run `READ COMMITTED`, as Postgres does by default, whatever the connection's isolation level.
+- With binary logging on, creating triggers needs the `SUPER` privilege or `log_bin_trust_function_creators = 1`, as managed MySQL services document.
 
 ## Tests
 
-The tests need a Postgres 16 database named `sync`. `phpunit.xml` and `testbench.yaml` point at `postgres:postgres@127.0.0.1:5432`, and any `DB_*` environment variable overrides them.
+The tests need a Postgres 16 database named `sync`. The MySQL tests in `tests/MySql` run only with `DB_CONNECTION=mysql` and skip otherwise: `DB_CONNECTION=mysql DB_PORT=3306 DB_USERNAME=root DB_PASSWORD=root vendor/bin/pest --testsuite=MySql`. `phpunit.xml` and `testbench.yaml` point at `postgres:postgres@127.0.0.1:5432`, and any `DB_*` environment variable overrides them.
 
 ```sh
 composer update
