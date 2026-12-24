@@ -65,12 +65,20 @@ jobs:
         with:
           filters: |
             laravel:
-              - 'packages/laravel/**'
+              - 'src/**'
+              - 'config/**'
+              - 'database/**'
+              - 'routes/**'
+              - 'tests/**'
+              - 'composer.json'
+              - 'phpunit.xml'
+              - 'testbench.yaml'
+              - 'pint.json'
               - 'protocol/**'
               - '.github/workflows/ci.yml'
             rust:
               - 'crates/laravel-rust/**'
-              - 'packages/laravel/src/Drivers/**'
+              - 'src/Drivers/**'
               - 'protocol/**'
               - 'conformance/**'
               - '.github/workflows/ci.yml'
@@ -97,9 +105,6 @@ jobs:
       PGUSER: postgres
       PGPASSWORD: postgres
       PGDATABASE: sync
-    defaults:
-      run:
-        working-directory: packages/laravel
     steps:
       - uses: actions/checkout@v4
 
@@ -325,9 +330,6 @@ jobs:
       DB_USERNAME: root
       DB_PASSWORD: root
       XDEBUG_MODE: "off"
-    defaults:
-      run:
-        working-directory: packages/laravel
     steps:
       - uses: actions/checkout@v4
 
@@ -340,7 +342,6 @@ jobs:
           coverage: none
 
       - name: Create the sync tables on MySQL 8.4 with the mysql client
-        working-directory: .
         run: |
           mysql -h 127.0.0.1 -uroot -proot -e 'CREATE DATABASE protocol_ddl'
           mysql -h 127.0.0.1 -uroot -proot protocol_ddl < protocol/sql/mysql/sync_tables.sql

@@ -72,11 +72,10 @@ jobs:
 
       - name: Install the server and the suite
         run: |
-          composer update --working-dir=packages/laravel --no-interaction --no-progress --prefer-dist
+          composer update --no-interaction --no-progress --prefer-dist
           composer install --working-dir=conformance --no-interaction --no-progress
 
       - name: Start the test build
-        working-directory: packages/laravel
         run: |
           php vendor/bin/testbench migrate:fresh
           PHP_CLI_SERVER_WORKERS=4 nohup php vendor/bin/testbench serve --port=8000 --no-reload > "$RUNNER_TEMP/serve.log" 2>&1 &
@@ -142,11 +141,10 @@ jobs:
 
       - name: Install the server and the suite
         run: |
-          composer update --working-dir=packages/laravel --no-interaction --no-progress --prefer-dist
+          composer update --no-interaction --no-progress --prefer-dist
           composer install --working-dir=conformance --no-interaction --no-progress
 
       - name: Start the test build
-        working-directory: packages/laravel
         run: |
           php vendor/bin/testbench migrate:fresh
           PHP_CLI_SERVER_WORKERS=4 nohup php vendor/bin/testbench serve --port=8000 --no-reload > "$RUNNER_TEMP/serve.log" 2>&1 &

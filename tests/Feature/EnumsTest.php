@@ -14,7 +14,7 @@ use VitisStudio\OfflineSync\Enums\RejectionReason;
  */
 function protocolEnum(string $enum): array
 {
-    $protocol = file_get_contents(dirname(__DIR__, 4).'/protocol/protocol.md');
+    $protocol = file_get_contents(dirname(__DIR__, 2).'/protocol/protocol.md');
     $enums = substr($protocol, strpos($protocol, "\n## Enums\n"));
 
     preg_match('/^### `'.$enum.'`\n(.*?)(?=^#)/ms', $enums, $section);

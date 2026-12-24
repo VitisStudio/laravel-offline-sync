@@ -75,7 +75,7 @@ function syncTableShape(string $schema): array
 }
 
 it('creates the sync tables exactly as protocol/sql/sync_tables.sql does', function () {
-    $protocolSql = file_get_contents(dirname(__DIR__, 4).'/protocol/sql/sync_tables.sql');
+    $protocolSql = file_get_contents(dirname(__DIR__, 2).'/protocol/sql/sync_tables.sql');
 
     DB::statement('CREATE SCHEMA protocol_ddl');
     DB::statement('SET LOCAL search_path TO protocol_ddl');
@@ -99,5 +99,5 @@ it('drops every sync table, the version sequence and the trigger functions on ro
 
 it('ships protocol/sql/mysql/sync_tables.sql unchanged as the MySQL driver\'s install SQL', function () {
     expect(file_get_contents(dirname(__DIR__, 2).'/database/sql/mysql.sql'))
-        ->toBe(file_get_contents(dirname(__DIR__, 4).'/protocol/sql/mysql/sync_tables.sql'));
+        ->toBe(file_get_contents(dirname(__DIR__, 2).'/protocol/sql/mysql/sync_tables.sql'));
 });

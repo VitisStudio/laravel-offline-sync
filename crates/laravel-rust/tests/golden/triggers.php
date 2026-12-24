@@ -6,7 +6,7 @@
  * Run from crates/laravel-rust: php tests/golden/triggers.php > tests/golden/triggers.sql
  */
 
-$drivers = dirname(__DIR__, 4).'/packages/laravel/src/Drivers';
+$drivers = dirname(__DIR__, 4).'/src/Drivers';
 
 require "{$drivers}/SyncDriver.php";
 require "{$drivers}/SyncedTable.php";

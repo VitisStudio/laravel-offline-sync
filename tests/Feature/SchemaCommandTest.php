@@ -17,9 +17,9 @@ it('exports every synced table and command in the shape of protocol/schemas/sync
     expect(Artisan::call('sync:schema'))->toBe(0);
     $export = json_decode(Artisan::output(), flags: JSON_THROW_ON_ERROR);
 
-    $schemas = dirname(__DIR__, 4).'/protocol/schemas';
+    $schemas = dirname(__DIR__, 2).'/protocol/schemas';
     $validator = new Validator;
-    $validator->resolver()->registerPrefix('https://raw.githubusercontent.com/VitisStudio/offline-sync/main/protocol/schemas/', $schemas);
+    $validator->resolver()->registerPrefix('https://raw.githubusercontent.com/VitisStudio/laravel-offline-sync/main/protocol/schemas/', $schemas);
     $schema = file_get_contents("{$schemas}/sync-schema.json");
     $result = $validator->validate($export, $schema);
     $negative = json_decode(file_get_contents(dirname($schemas).'/examples/sync-schema.invalid-unknown-policy.json'));

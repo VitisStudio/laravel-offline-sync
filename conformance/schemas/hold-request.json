@@ -1,6 +1,6 @@
 {
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
-	"$id": "https://raw.githubusercontent.com/VitisStudio/offline-sync/main/conformance/schemas/hold-request.json",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/laravel-offline-sync/main/conformance/schemas/hold-request.json",
 	"title": "POST /_sync-test/await and POST /_sync-test/release request body",
 	"type": "object",
 	"properties": {
