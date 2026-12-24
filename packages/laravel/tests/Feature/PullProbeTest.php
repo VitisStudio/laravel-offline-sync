@@ -35,9 +35,11 @@ function explainPull(User $user, int $cursor): array
 /**
  * 100,000 piles in 500 projects; change i rewrites pile i % 100,000, in that pile's project. The
  * seed writes the log itself, so the piles trigger is off while it inserts the piles. Returns an
- * office user in 50 of the 500 projects, whose groups the first pull records.
+ * office user in the given projects, whose groups the first pull records.
+ *
+ * @param  list<int>  $projects
  */
-function seedPullProbe(): User
+function seedPullProbe(array $projects): User
 {
     $seeded = hrtime(true);
 
@@ -51,7 +53,7 @@ function seedPullProbe(): User
         SELECT 'piles', record_id, 'status', max(version) FROM sync_changes GROUP BY record_id");
     DB::statement('ANALYZE sync_changes, sync_field_versions, piles');
 
-    $user = User::create(['key' => 'office', 'groups' => array_map(fn ($p) => "project:{$p}", range(0, 49)), 'api_token' => 'office']);
+    $user = User::create(['key' => 'office', 'groups' => array_map(fn ($p) => "project:{$p}", $projects), 'api_token' => 'office']);
     test()->actingAs($user)->getJson('/sync/pull?cursor=999999999&schema=1')->assertOk();
 
     fwrite(STDOUT, sprintf("\n  seeded in %.1f s\n", (hrtime(true) - $seeded) / 1e9));
@@ -92,7 +94,10 @@ function probePull(User $user, int $cursor, int $runs): array
 }
 
 it('pulls from a cursor 100 changes back in under 50 ms at p95, with 1,000,000 changes in 500 groups', function () {
-    $user = seedPullProbe();
+    // Change i is in project i % 500, so the 100 newest changes fall in projects 401 to 499 and 0.
+    // The plan from cursor 0 lists all 20,000 piles of those projects in one JSON body.
+    ini_set('memory_limit', '512M');
+    $user = seedPullProbe([0, ...range(401, 499)]);
     $cursor = 1000000 - 100;
 
     $probe = probePull($user, $cursor, 200);
@@ -102,14 +107,14 @@ it('pulls from a cursor 100 changes back in under 50 ms at p95, with 1,000,000 c
         fwrite(STDOUT, "  plan of the pull statement, {$label}:\n    ".implode("\n    ", explainPull($user, $from))."\n");
     }
 
-    expect($probe['listed'])->toBeGreaterThan(0)->and($probe['p95'])->toBeLessThan(50.0);
+    expect($probe['listed'])->toBe(100)->and($probe['p95'])->toBeLessThan(50.0);
 });
 
 it('pulls from a cursor 100,000 changes back with no scan of the whole log', function () {
     // A pull answers in one JSON body, so 10,000 listed rows sit in memory at once, on top of
     // what the earlier tests of the run hold. The probe measures time, not memory.
     ini_set('memory_limit', '512M');
-    $user = seedPullProbe();
+    $user = seedPullProbe(range(0, 49));
     $cursor = 1000000 - 100000;
 
     $probe = probePull($user, $cursor, 20);
