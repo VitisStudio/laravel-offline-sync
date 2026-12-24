@@ -3,6 +3,7 @@ laravel: '@testbench'
 
 providers:
   - VitisStudio\OfflineSync\OfflineSyncServiceProvider
+  - VitisStudio\OfflineSync\Tests\Workbench\TestBuildServiceProvider
 
 env:
   - DB_CONNECTION=pgsql
