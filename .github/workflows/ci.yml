@@ -231,6 +231,8 @@ jobs:
       DB_MAX_CONNECTIONS: "20"
       XDEBUG_MODE: "off"
       SYNC_BASE_URL: http://127.0.0.1:8000
+      # The Rust test build has no synced table without deleted_at yet.
+      SYNC_WITHOUT: hard-deletes
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4

@@ -269,9 +269,9 @@ final readonly class PostgresDriver implements SyncDriver
     {
         $name = self::literal($table->table);
         $key = self::identifier($table->key);
-        $deletedAt = self::identifier($table->deletedAt);
         $groups = self::identifier($table->table.'_sync_groups');
         $fields = 'ARRAY['.implode(', ', array_map(self::literal(...), $table->fields)).']::text[]';
+        $deleted = $table->deletedAt === null ? 'false, false' : 'OLD.'.self::identifier($table->deletedAt).' IS NOT NULL, NEW.'.self::identifier($table->deletedAt).' IS NOT NULL';
         $changed = implode(",\n\t\t\t", array_map(
             fn (string $field) => 'CASE WHEN NEW.'.self::identifier($field).' IS DISTINCT FROM OLD.'.self::identifier($field).' THEN '.self::literal($field).' END',
             $table->fields,
@@ -285,7 +285,7 @@ final readonly class PostgresDriver implements SyncDriver
             	ELSIF TG_OP = 'DELETE' THEN
             		PERFORM sync_log_change({$name}, OLD.{$key}::text, 'delete', {$groups}(OLD), '{}');
             	ELSE
-            		PERFORM sync_log_update({$name}, NEW.{$key}::text, OLD.{$deletedAt} IS NOT NULL, NEW.{$deletedAt} IS NOT NULL, {$groups}(OLD), {$groups}(NEW), array_remove(ARRAY[
+            		PERFORM sync_log_update({$name}, NEW.{$key}::text, {$deleted}, {$groups}(OLD), {$groups}(NEW), array_remove(ARRAY[
             			{$changed}
             		]::text[], NULL));
             	END IF;

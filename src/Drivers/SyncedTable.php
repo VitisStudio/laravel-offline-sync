@@ -3,6 +3,7 @@
 namespace VitisStudio\OfflineSync\Drivers;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use LogicException;
 use ReflectionProperty;
 use VitisStudio\OfflineSync\Concerns\Syncable;
@@ -11,13 +12,14 @@ use VitisStudio\OfflineSync\Concerns\Syncable;
 final readonly class SyncedTable
 {
     /**
+     * @param  ?string  $deletedAt  the soft delete column, null for a model that deletes rows for good
      * @param  list<string>  $fields
      * @param  array<int|string, string>  $groups  the model's `$syncGroups`, as declared
      */
     public function __construct(
         public string $table,
         public string $key,
-        public string $deletedAt,
+        public ?string $deletedAt,
         public array $fields,
         public array $groups,
     ) {}
@@ -34,7 +36,9 @@ final readonly class SyncedTable
             throw new LogicException($model::class.' must declare protected array $syncGroups, mapping each group name to a column or a SQL expression over NEW.');
         }
 
-        return new self($model->getTable(), $model->getKeyName(), $model->getDeletedAtColumn(), array_keys($model->syncFields()), $groups);
+        $deletedAt = in_array(SoftDeletes::class, class_uses_recursive($model)) ? $model->getDeletedAtColumn() : null;
+
+        return new self($model->getTable(), $model->getKeyName(), $deletedAt, array_keys($model->syncFields()), $groups);
     }
 
     /** Whether a `$syncGroups` value names a column of the row rather than a SQL expression. */

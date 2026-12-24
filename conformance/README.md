@@ -23,7 +23,7 @@ php vendor/bin/testbench migrate:fresh
 PHP_CLI_SERVER_WORKERS=4 php vendor/bin/testbench serve --port=8000 --no-reload
 ```
 
-Scenarios for features that a server does not have yet are skipped, and each names the pull request that turns it on.
+A server that does not have a feature yet lists it in `SYNC_WITHOUT`, comma separated, and the scenarios that need it are skipped. The one such feature is `hard-deletes`, a synced table without `deleted_at`, which the Rust test build lacks for now.
 
 `SYNC_BASE_URL` may hold a path, such as `http://127.0.0.1:8000/api`. The suite then calls `http://127.0.0.1:8000/api/sync/pull`.
 
@@ -81,7 +81,7 @@ The request body matches [`schemas/seed-request.json`](schemas/seed-request.json
 | `records[].table` | A fixture table. |
 | `records[].id` | The record id. |
 | `records[].fields` | Field values. A field that is absent takes its default. |
-| `records[].deleted` | Optional. When `true`, the server soft-deletes the record after it creates it. |
+| `records[].deleted` | Optional. When `true`, the server deletes the record after it creates it: a soft delete, or a hard delete for `pile_checks`. |
 | `hold` | Optional. A key that matches `^[a-z][a-z0-9_]*$`. The server holds the seed's transaction open before its commit. See [Held seeds](#held-seeds). |
 
 The server writes each record through its normal app write path, as one app write. Each write's trigger therefore takes the advisory lock at commit, gets a new version, writes a `sync_changes` row, and updates `sync_field_versions`. A record with `deleted: true` takes two writes. The seed writes no `sync_user_groups` rows, because the server writes them when it recomputes a user's groups at the start of a pull or a bootstrap.
@@ -135,7 +135,7 @@ The test build serves schema version `1`. A request with any other `schema` gets
 
 ### Fixture tables
 
-The test build has two synced models, `piles` and `pile_photos`. Each row has a string `id` primary key, a ULID of 26 characters, and a nullable `deleted_at` timestamp, as the protocol requires of every synced table.
+The test build has three synced models, `piles`, `pile_photos` and `pile_checks`. Each row has a string `id` primary key, a ULID of 26 characters. `piles` and `pile_photos` have a nullable `deleted_at` timestamp, so a delete is a soft delete. `pile_checks` has none, so a delete removes the row.
 
 The `piles` table holds the piles.
 
@@ -161,6 +161,17 @@ The `pile_photos` table holds the photos of a pile.
 
 - The groups of a photo are the groups of its pile, `company:<company_id>` and `project:<project_id>`. A seed writes the pile before its photos.
 - The load strategy is `partial`, with the one index key `pile_id`.
+- The model has the same push pipe as `piles`.
+
+The `pile_checks` table holds the checks of a pile. It has no `deleted_at`.
+
+| Field | Type | Default | `FieldPolicy` |
+| --- | --- | --- | --- |
+| `pile_id` | string | none, required | `last_writer_wins` |
+| `result` | string or null | null | `last_writer_wins` |
+
+- The groups of a check are the groups of its pile, as for a photo. A seed writes the pile before its checks.
+- The load strategy is `instant`.
 - The model has the same push pipe as `piles`.
 
 ### Fixture command

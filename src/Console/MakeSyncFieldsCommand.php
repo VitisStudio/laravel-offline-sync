@@ -11,9 +11,10 @@ use VitisStudio\OfflineSync\Drivers\TriggerState;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 
 /**
- * protocol.md asks three things of a synced table: a string id primary key, which a migration
- * cannot safely retrofit, a nullable deleted_at, and the trigger that logs every write to it.
- * This command writes a migration that adds whichever of the last two is missing or stale.
+ * protocol.md asks up to three things of a synced table: a string id primary key, which a
+ * migration cannot safely retrofit, a nullable deleted_at when the model soft deletes, and the
+ * trigger that logs every write to it. This command writes a migration that adds whichever of
+ * the last two is missing or stale.
  */
 class MakeSyncFieldsCommand extends Command
 {
@@ -62,7 +63,7 @@ class MakeSyncFieldsCommand extends Command
         }
 
         $driver = OfflineSync::driver($model->getConnectionName());
-        $addDeletedAt = ! Schema::hasColumn($table, $synced->deletedAt);
+        $addDeletedAt = $synced->deletedAt !== null && ! Schema::hasColumn($table, $synced->deletedAt);
 
         if (! $addDeletedAt && $driver->triggerState($synced) === TriggerState::Current) {
             $this->components->info("{$table} already has every column the protocol needs and a current sync trigger.");
@@ -91,7 +92,7 @@ class MakeSyncFieldsCommand extends Command
     }
 
     /** The down() restores the trigger the table had before, or drops the new one. */
-    private function migration(string $table, string $deletedAt, bool $addDeletedAt, string $up, string $down): string
+    private function migration(string $table, ?string $deletedAt, bool $addDeletedAt, string $up, string $down): string
     {
         $addColumn = $addDeletedAt ? "\n        Schema::table('{$table}', fn (Blueprint \$table) => \$table->softDeletes('{$deletedAt}'));\n" : '';
         $dropColumn = $addDeletedAt ? "\n        Schema::table('{$table}', fn (Blueprint \$table) => \$table->dropSoftDeletes('{$deletedAt}'));" : '';

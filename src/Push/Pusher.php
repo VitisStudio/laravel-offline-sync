@@ -5,6 +5,7 @@ namespace VitisStudio\OfflineSync\Push;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use VitisStudio\OfflineSync\Commands\CommandRunner;
@@ -50,12 +51,12 @@ final class Pusher
     {
         return $this->store->transaction(function () use ($user, $groups, $models, $push) {
             $stored = $this->store->stored($this->keys($push->changes));
-            [$rows, $existing, $versions] = $this->lock($user, $groups, $models, $push->changes);
+            [$rows, $existing, $gone, $versions] = $this->lock($user, $groups, $models, $push->changes);
             $drafts = [];
 
             foreach ($push->changes as $change) {
                 $draft = new ChangeDraft($change);
-                $drafts[] = $this->resolve($draft, $user, $groups, $models, $stored, $rows[$change->table][$change->id] ?? null, isset($existing[$change->table][$change->id]), $versions[$change->table][$change->id] ?? []);
+                $drafts[] = $this->resolve($draft, $user, $groups, $models, $stored, $rows[$change->table][$change->id] ?? null, isset($existing[$change->table][$change->id]), isset($gone[$change->table][$change->id]), $versions[$change->table][$change->id] ?? []);
             }
 
             $commands = $this->commands->run($user, $push->device, $push->commands);
@@ -95,23 +96,26 @@ final class Pusher
      * and every write that committed before the lock has its versions once rowsLocked() returns,
      * so the versions read after it hold until the commit.
      *
+     * Of the ids the user cannot see, it also finds the ones that exist outside the user's scope,
+     * and the ones deleted for good whose last stored groups share one with the user's.
+     *
      * @param  list<string>  $groups
      * @param  list<PushedChange>  $changes
-     * @return array{array<string, array<string, Model>>, array<string, array<string, true>>, array<string, array<string, array<string, int>>>}
+     * @return array{array<string, array<string, Model>>, array<string, array<string, true>>, array<string, array<string, true>>, array<string, array<string, array<string, int>>>}
      */
     private function lock(Authenticatable $user, array $groups, SyncModels $models, array $changes): array
     {
-        $ids = $creates = [];
+        $ids = $edits = [];
 
         foreach ($changes as $change) {
             $ids[$change->table][] = $change->id;
 
-            if ($change->op === ChangeOperation::Create) {
-                $creates[$change->table][] = $change->id;
+            if ($change->op !== ChangeOperation::Create) {
+                $edits[$change->table][] = $change->id;
             }
         }
 
-        $rows = $existing = $versions = [];
+        $rows = $existing = $gone = $versions = [];
 
         foreach (array_intersect_key($ids, array_flip($models->tables())) as $table => $tableIds) {
             $model = $models->forTable($table);
@@ -125,10 +129,24 @@ final class Pusher
                 }
             }
 
-            // A create of an id that exists outside the user's scope must not learn that it exists.
-            foreach (array_chunk(array_values(array_diff($creates[$table] ?? [], array_keys($rows[$table] ?? []))), self::CHUNK) as $chunk) {
-                foreach ($model->class::withTrashed()->whereKey($chunk)->pluck((new $model->class)->getKeyName()) as $id) {
+            // A change to an id that exists outside the user's scope must not learn that it exists.
+            $hidden = array_values(array_diff(array_unique($tableIds), array_keys($rows[$table] ?? [])));
+
+            foreach (array_chunk($hidden, self::CHUNK) as $chunk) {
+                foreach ($model->class::query()->withoutGlobalScope(SoftDeletingScope::class)->whereKey($chunk)->pluck((new $model->class)->getKeyName()) as $id) {
                     $existing[$table][(string) $id] = true;
+                }
+            }
+
+            // sync_record_groups keeps a deleted record's last groups, so an edit of a row deleted
+            // for good is told apart from an id the user never had.
+            [$overlap, $bindings] = OfflineSync::driver()->groupsOverlap('groups', $groups);
+
+            $missing = array_values(array_diff(array_intersect($hidden, $edits[$table] ?? []), array_keys($existing[$table] ?? [])));
+
+            foreach (array_chunk($missing, self::CHUNK) as $chunk) {
+                foreach (DB::table('sync_record_groups')->where('table_name', $table)->whereIn('record_id', $chunk)->whereRaw($overlap, $bindings)->pluck('record_id') as $id) {
+                    $gone[$table][(string) $id] = true;
                 }
             }
         }
@@ -139,7 +157,7 @@ final class Pusher
             $versions[$table] = $this->pullStore->fieldVersions($table, array_map('strval', array_keys($rows[$table] ?? [])));
         }
 
-        return [$rows, $existing, $versions];
+        return [$rows, $existing, $gone, $versions];
     }
 
     /**
@@ -153,15 +171,16 @@ final class Pusher
     {
         [$condition, $bindings] = OfflineSync::driver()->rowGroupsOverlap(SyncedTable::of(new $model->class), $groups);
 
-        return $this->pullPipes->scope($user, $model, $model->class::withTrashed()->whereRaw($condition, $bindings));
+        return $this->pullPipes->scope($user, $model, $model->class::query()->withoutGlobalScope(SoftDeletingScope::class)->whereRaw($condition, $bindings));
     }
 
     /**
      * @param  list<string>  $groups
      * @param  array<string, array<string, mixed>>  $stored
+     * @param  bool  $gone  Whether the row was deleted for good while it was in the user's groups.
      * @param  array<string, int>  $versions  The row's field versions.
      */
-    private function resolve(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModels $models, array $stored, ?Model $row, bool $existsElsewhere, array $versions): ChangeDraft
+    private function resolve(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModels $models, array $stored, ?Model $row, bool $existsElsewhere, bool $gone, array $versions): ChangeDraft
     {
         $change = $draft->change;
 
@@ -191,20 +210,20 @@ final class Pusher
         $model = $models->forTable($change->table);
 
         return match ($change->op) {
-            ChangeOperation::Delete => $this->delete($draft, $user, $model, $row),
-            ChangeOperation::Update => $this->update($draft, $user, $groups, $model, $row, $versions),
+            ChangeOperation::Delete => $this->delete($draft, $user, $model, $row, $gone),
+            ChangeOperation::Update => $this->update($draft, $user, $groups, $model, $row, $gone, $versions),
             ChangeOperation::Create => $this->create($draft, $user, $groups, $model, $row, $existsElsewhere),
         };
     }
 
-    private function delete(ChangeDraft $draft, Authenticatable $user, SyncModel $model, ?Model $row): ChangeDraft
+    private function delete(ChangeDraft $draft, Authenticatable $user, SyncModel $model, ?Model $row, bool $gone): ChangeDraft
     {
-        if ($row === null) {
-            return $draft->refuse(RejectionReason::OutOfScope);
+        if ($gone || ($row !== null && self::trashed($row))) {
+            return $draft->applied();
         }
 
-        if ($row->trashed()) {
-            return $draft->applied();
+        if ($row === null) {
+            return $draft->refuse(RejectionReason::OutOfScope);
         }
 
         $record = $this->pushPipes->run($model, new PushRecord($user, $model->class, ChangeOperation::Delete, $draft->change->id, $row, []));
@@ -222,14 +241,14 @@ final class Pusher
      * @param  list<string>  $groups
      * @param  array<string, int>  $versions
      */
-    private function update(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModel $model, ?Model $row, array $versions): ChangeDraft
+    private function update(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModel $model, ?Model $row, bool $gone, array $versions): ChangeDraft
     {
-        if ($row === null) {
-            return $draft->refuse(RejectionReason::OutOfScope);
+        if ($gone || ($row !== null && self::trashed($row))) {
+            return $draft->refuse(RejectionReason::DeletedOnServer);
         }
 
-        if ($row->trashed()) {
-            return $draft->refuse(RejectionReason::DeletedOnServer);
+        if ($row === null) {
+            return $draft->refuse(RejectionReason::OutOfScope);
         }
 
         $change = $draft->change;
@@ -447,6 +466,11 @@ final class Pusher
     private function values(array $fields, array $policies): array
     {
         return array_map(fn (PushedField $field) => $field->value, array_intersect_key($fields, $policies));
+    }
+
+    private static function trashed(Model $row): bool
+    {
+        return method_exists($row, 'trashed') && $row->trashed();
     }
 
     /** @return array<string, mixed> */

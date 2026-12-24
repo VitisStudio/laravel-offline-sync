@@ -6,7 +6,9 @@ use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
+use VitisStudio\OfflineSync\Pipes\Pull\PullQuery;
 use VitisStudio\OfflineSync\Tests\Fixtures\CountedPile;
+use VitisStudio\OfflineSync\Tests\Fixtures\PileCheck;
 use VitisStudio\OfflineSync\Tests\Fixtures\RefuseApproved;
 use VitisStudio\OfflineSync\Tests\Fixtures\RunDuringPush;
 use VitisStudio\OfflineSync\Tests\Workbench\AllowPush;
@@ -345,6 +347,47 @@ it('soft deletes a record and logs the delete', function () {
         ->and(lastLogged()['op'])->toBe('delete');
 });
 
+it('deletes a record of a model without SoftDeletes for good and logs the delete', function () {
+    config(['offline-sync.models' => [PileCheck::class => ['push' => [AllowPush::class]]]]);
+    $check = PileCheck::create(['pile_id' => seedPile()->id]);
+
+    expect(resultOf(push(pusher(), [['table' => 'pile_checks', 'id' => $check->id, 'op' => 'delete']])))->toBe(['table' => 'pile_checks', 'id' => $check->id, 'outcome' => 'applied'])
+        ->and(DB::table('pile_checks')->where('id', $check->id)->exists())->toBeFalse()
+        ->and(lastLogged())->toMatchArray(['table' => 'pile_checks', 'id' => $check->id, 'op' => 'delete', 'groups' => ['company:1', 'project:1']]);
+});
+
+it('answers pushes to a record the server deleted the same way, whether the model soft deletes or not', function (string $table, string $field, Closure $seed) {
+    config(['offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]], PileCheck::class => ['push' => [AllowPush::class]]]]);
+    $record = $seed();
+    $base = fieldVersions($record->id)[$field];
+    $edit = fn (string $value) => ['table' => $table, 'id' => $record->id, 'op' => 'update', 'fields' => [$field => ['value' => $value, 'base' => $base]]];
+    $record->delete();
+    $logged = loggedChanges();
+
+    $mine = resultOf(push(pusher('alice'), [$edit('mine')]));
+    $delete = resultOf(push(pusher('bob'), [['table' => $table, 'id' => $record->id, 'op' => 'delete']]));
+    $theirs = resultOf(push(pusher('carol', ['company:2']), [$edit('theirs')]));
+    $unknown = resultOf(push(pusher('dave'), [['table' => $table, 'id' => 'never-written', 'op' => 'update', 'fields' => [$field => ['value' => 'x', 'base' => 0]]]]));
+
+    expect([$mine['outcome'], $mine['reason']])->toBe(['rejected', 'deleted_on_server'])
+        ->and($delete['outcome'])->toBe('applied')
+        ->and([$theirs['outcome'], $theirs['reason']])->toBe(['rejected', 'out_of_scope'])
+        ->and([$unknown['outcome'], $unknown['reason']])->toBe(['rejected', 'out_of_scope'])
+        ->and(loggedChanges())->toBe($logged);
+})->with([
+    'with SoftDeletes' => ['piles', 'notes', fn () => seedPile(['notes' => 'planned'])],
+    'without SoftDeletes' => ['pile_checks', 'result', fn () => PileCheck::create(['pile_id' => seedPile()->id, 'result' => 'pass'])],
+]);
+
+it('refuses an edit of a record that a pull pipe hides as out_of_scope, though the record\'s groups are the user\'s', function () {
+    config(['offline-sync.models' => [PileCheck::class => ['push' => [AllowPush::class], 'pull' => [HideHiddenChecks::class]]]]);
+    $hidden = PileCheck::create(['pile_id' => seedPile()->id, 'result' => 'hidden']);
+
+    $edit = resultOf(push(pusher(), [['table' => 'pile_checks', 'id' => $hidden->id, 'op' => 'update', 'fields' => ['result' => ['value' => 'x', 'base' => fieldVersions($hidden->id)['result']]]]]));
+
+    expect([$edit['outcome'], $edit['reason']])->toBe(['rejected', 'out_of_scope']);
+});
+
 it('refuses a table that does not sync, with validation', function () {
     expect(resultOf(push(pusher(), [['table' => 'installs', 'id' => 'x', 'op' => 'delete']])))
         ->toBe(['table' => 'installs', 'id' => 'x', 'outcome' => 'rejected', 'reason' => 'validation', 'message' => 'installs is not a synced table.']);
@@ -405,3 +448,13 @@ it('reports its own version when a writer waiting on the same row commits right 
         ->and(json_decode(DB::table('sync_mutations')->value('result'), true))->toBe($result['fields']['notes'])
         ->and($pile->fresh()->notes)->toBe('Writer');
 });
+
+final class HideHiddenChecks
+{
+    public function handle(PullQuery $pull, Closure $next): mixed
+    {
+        $pull->query->where('result', '!=', 'hidden');
+
+        return $next($pull);
+    }
+}

@@ -7,6 +7,7 @@ use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Drivers\TriggerState;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Tests\Fixtures\Pile;
+use VitisStudio\OfflineSync\Tests\Fixtures\PileCheck;
 
 onMySql();
 
@@ -47,6 +48,18 @@ it('leaves a change unnumbered until its transaction commits', function () {
     expect($inside)->toBe([[null, 'create', ['company:7', 'project:12']], [null, 'update', ['company:7', 'project:12']]])
         ->and(versionsOpsGroups())->toBe([[1, 'create', ['company:7', 'project:12']], [2, 'update', ['company:7', 'project:12']]])
         ->and(fieldVersions($pile->id))->toBe([...mySqlFieldsAt(1), 'notes' => 2]);
+});
+
+it('logs the update and the hard delete of a row whose table has no deleted_at', function () {
+    $pile = Pile::create(['company_id' => 7, 'project_id' => 12]);
+    $check = PileCheck::create(['pile_id' => $pile->id, 'result' => 'pass']);
+
+    $check->update(['result' => 'fail']);
+    $check->delete();
+
+    expect(array_slice(versionsOpsGroups(), 1))->toBe([[2, 'create', ['company:7', 'project:12']], [3, 'update', ['company:7', 'project:12']], [4, 'delete', ['company:7', 'project:12']]])
+        ->and(OfflineSync::driver()->triggerState(SyncedTable::of($check)))->toBe(TriggerState::Current)
+        ->and(PileCheck::count())->toBe(0);
 });
 
 it('logs a move to another project as a change in the old groups, then the change in the new ones', function () {
