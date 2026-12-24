@@ -62,9 +62,10 @@ function timedBootstrap(string $url, string $token): array
 }
 
 /**
- * The execution time and top scan of each chunk query of one in-process bootstrap.
+ * The scan of piles in each chunk query of one in-process bootstrap: the rows it read, those its
+ * filter removed, and the chunk's execution time.
  *
- * @return list<string>
+ * @return list<array{scan: string, rows: int, removed: int, ms: float}>
  */
 function explainBootstrapChunks(User $user): array
 {
@@ -80,9 +81,16 @@ function explainBootstrapChunks(User $user): array
 
     return array_map(function ($statement) {
         $plan = array_map(fn ($row) => trim($row->{'QUERY PLAN'}), DB::select('EXPLAIN (ANALYZE, COSTS OFF) '.$statement->sql, $statement->bindings));
-        $scan = current(array_filter($plan, fn (string $line) => str_contains($line, 'on piles'))) ?: '?';
+        $at = array_key_first(array_filter($plan, fn (string $line) => str_contains($line, 'on piles')));
+        $removed = current(array_filter(array_slice($plan, $at + 1, 3), fn (string $line) => str_starts_with($line, 'Rows Removed by Filter')));
+        preg_match('/rows=(\d+)/', $plan[$at], $rows);
 
-        return preg_replace('/ on piles.*$/', '', ltrim($scan, '-> ')).' '.preg_replace('/^Execution Time: /', '', end($plan));
+        return [
+            'scan' => preg_replace('/ on piles.*$/', '', ltrim($plan[$at], '-> ')),
+            'rows' => (int) $rows[1],
+            'removed' => $removed === false ? 0 : (int) preg_replace('/\D/', '', $removed),
+            'ms' => (float) preg_replace('/[^\d.]/', '', end($plan)),
+        ];
     }, $statements);
 }
 
@@ -93,7 +101,8 @@ it('bootstraps 5,000 of 1,000,000 rows in under 2 s at p95, with the serving pro
     $seeded = hrtime(true);
 
     // Pile i is in company i % 200 and project i % 1,000, so company:7 holds 5,000 piles. The
-    // seed writes the log itself, so the trigger is off while it inserts the piles.
+    // seed writes the log itself, so the trigger is off while it inserts the piles, and installing
+    // the trigger fills in their groups.
     DB::statement('ALTER TABLE piles DISABLE TRIGGER piles_sync');
     DB::statement("INSERT INTO piles (id, company_id, project_id, status, notes, hours, created_at, updated_at)
         SELECT lpad(i::text, 26, '0'), i % 200, i % 1000, 'driven', 'Refusal at 30 ft', 6, now(), now() FROM generate_series(1, 1000000) AS i");
@@ -102,8 +111,8 @@ it('bootstraps 5,000 of 1,000,000 rows in under 2 s at p95, with the serving pro
         SELECT 'piles', id, 'create', ARRAY['company:' || company_id, 'project:' || project_id] FROM piles ORDER BY id");
     DB::statement("INSERT INTO sync_field_versions (table_name, record_id, field, version)
         SELECT 'piles', record_id, f, version FROM sync_changes, unnest(ARRAY['company_id', 'project_id', 'status', 'notes', 'hours']) AS f");
-    DB::statement('ANALYZE piles, sync_changes, sync_field_versions');
     DB::unprepared(OfflineSync::driver()->triggerSql(SyncedTable::of(new ConformancePile)));
+    DB::statement('ANALYZE piles, sync_changes, sync_field_versions, sync_record_groups');
     $user = User::create(['key' => 'chief', 'groups' => ['company:7'], 'api_token' => 'chief-token']);
 
     fwrite(STDOUT, sprintf("\n  seeded in %.1f s\n", (hrtime(true) - $seeded) / 1e9));
@@ -155,11 +164,13 @@ it('bootstraps 5,000 of 1,000,000 rows in under 2 s at p95, with the serving pro
             "  bootstrap of %d rows, 20 runs after 1 warm-up: p50 %.0f ms, p95 %.0f ms, max %.0f ms\n  serving process RSS: %.1f MB idle after warm-up, peak %.1f MB over %d samples\n  bootstrap of %d rows: %.0f ms, serving process RSS peak %.1f MB\n",
             $warmup['rows'], $p50, $p95, max($timings), $idle, $peak, count($memory), $large['rows'], $large['ms'], $largePeak,
         ));
-        fwrite(STDOUT, '  plans of the chunk queries, 5,000 rows: '.implode(', ', explainBootstrapChunks($user->refresh()->forceFill(['groups' => ['company:7']])))."\n");
+        $chunks = explainBootstrapChunks($user->refresh()->forceFill(['groups' => ['company:7']]));
+        fwrite(STDOUT, '  plans of the chunk queries, 5,000 rows: '.implode(', ', array_map(fn (array $chunk) => sprintf('%s read %d removed %d in %.1f ms', $chunk['scan'], $chunk['rows'], $chunk['removed'], $chunk['ms']), $chunks))."\n");
 
         expect(array_unique(array_column($runs, 'rows')))->toBe([5000])
             ->and($runs[0]['end'])->toMatchArray(['groups' => ["_user:{$user->id}", 'company:7', 'public']])
             ->and(count($memory))->toBeGreaterThan(20)
+            ->and($chunks[0]['rows'] + $chunks[0]['removed'])->toBeLessThanOrEqual(1000)
             ->and($p95)->toBeLessThan(2000.0)
             ->and($peak)->toBeLessThan(128.0)
             ->and($large['rows'])->toBe(50000)

@@ -17,7 +17,8 @@ use VitisStudio\OfflineSync\Pull\VisibleRecords;
 
 /**
  * The line stream of a bootstrap and of a load: one row line per record the user may see, then
- * the end line. Rows load in chunks by key, so memory stays flat however many rows match.
+ * the end line. Rows load in chunks of member keys, so memory stays near flat however many rows
+ * match.
  */
 final class RowStream
 {
@@ -75,11 +76,8 @@ final class RowStream
         $query->selectRaw($columns, $columnBindings);
         $fields = $model->fields();
         $members = $driver->groupMembers($table, $groups, self::CHUNK);
-        $rows = $members === null
-            ? $query->lazyById(self::CHUNK, "{$table->table}.{$table->key}", $table->key)
-            : self::byMembers($query, $members, "{$table->table}.{$table->key}");
 
-        foreach ($rows as $row) {
+        foreach (self::byMembers($query, $members, "{$table->table}.{$table->key}") as $row) {
             $sync = $row->getAttributes();
             $rowGroups = array_values(array_unique(array_filter(json_decode($sync['_sync_groups']), fn ($group) => $group !== null)));
 
