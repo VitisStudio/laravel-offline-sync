@@ -1,0 +1,59 @@
+<?php
+
+use OfflineSync\Conformance\Response;
+use OfflineSync\Conformance\SyncClient;
+
+/** A client for the server under test, which it resets to its empty state. */
+function server(): SyncClient
+{
+	$sync = SyncClient::fromEnvironment();
+	$sync->reset();
+
+	return $sync;
+}
+
+/**
+ * A seed record of the `piles` fixture table, in company 1 and project 1 unless the fields say otherwise.
+ *
+ * @param array<string, mixed> $fields
+ * @return array{table: string, id: string, fields: array<string, mixed>}
+ */
+function pile(string $id, array $fields = []): array
+{
+	return ['table' => 'piles', 'id' => $id, 'fields' => ['company_id' => 1, 'project_id' => 1, ...$fields]];
+}
+
+/**
+ * An `update` change of a pile. Each field maps to `[value, base]`.
+ *
+ * @param array<string, array{mixed, int}> $fields
+ * @return array<string, mixed>
+ */
+function edit(string $id, array $fields): array
+{
+	return ['table' => 'piles', 'id' => $id, 'op' => 'update', 'fields' => array_map(fn (array $field) => ['value' => $field[0], 'base' => $field[1]], $fields)];
+}
+
+/** The pile with this id in a pull's `upserted` list, or null. */
+function row(Response $pull, string $id): ?object
+{
+	foreach ($pull->data->changes->piles->upserted ?? [] as $row) {
+		if ($row->id === $id) {
+			return $row;
+		}
+	}
+
+	return null;
+}
+
+/** The version that last wrote a field of a pulled row. */
+function version(object $row, string $field): int
+{
+	return $row->_field_versions->{$field} ?? 0;
+}
+
+/** A record id. The fixture's ids are ULIDs, so every id has 26 characters. */
+function id(int $n): string
+{
+	return sprintf('01JFZ8T3M6Q2W9D4H7K1N%05d', $n);
+}
