@@ -4,4 +4,5 @@
 fn main() {
     println!("cargo::rerun-if-changed=database/migrations");
     println!("cargo::rerun-if-changed=sql/sync_tables.sql");
+    println!("cargo::rerun-if-changed=examples/app/database/migrations");
 }
