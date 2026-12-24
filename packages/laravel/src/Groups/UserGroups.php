@@ -16,6 +16,15 @@ final class UserGroups
     /** The reserved group that every user holds and that holds the rows of public models. */
     public const string PUBLIC = 'public';
 
+    /** The prefix of the groups that only the server hands out, such as a user's own group. */
+    public const string RESERVED = '_';
+
+    /** The reserved group of one user, which holds that user's sync_commands rows. */
+    public static function own(string $userId): string
+    {
+        return self::RESERVED.'user:'.$userId;
+    }
+
     public function __construct(
         private readonly SyncGroupResolver $resolver,
         private readonly PostgresPullStore $store,
@@ -29,7 +38,7 @@ final class UserGroups
     public function refresh(Authenticatable $user): array
     {
         $userId = (string) $user->getAuthIdentifier();
-        $groups = $this->resolved($user);
+        $groups = $this->resolved($user, $userId);
 
         // This first read skips the lock, so a pull whose groups did not change never waits on
         // a writer. Under the lock, read again, because another request may have just written.
@@ -49,17 +58,17 @@ final class UserGroups
     }
 
     /** @return list<string> */
-    private function resolved(Authenticatable $user): array
+    private function resolved(Authenticatable $user, string $userId): array
     {
-        $groups = [...$this->resolver->groupsFor($user), self::PUBLIC];
+        $groups = $this->resolver->groupsFor($user);
 
         foreach ($groups as $group) {
-            if (! is_string($group) || preg_match('/^[^,\s]+$/', $group) !== 1) {
-                throw new LogicException($this->resolver::class.' returned the group key '.json_encode($group).'. A key is a non-empty string with no comma and no whitespace.');
+            if (! is_string($group) || preg_match('/^[^,\s_][^,\s]*$/', $group) !== 1) {
+                throw new LogicException($this->resolver::class.' returned the group key '.json_encode($group).'. A key is a non-empty string with no comma and no whitespace, and a key that starts with '.self::RESERVED.' is the server\'s.');
             }
         }
 
-        $groups = array_values(array_unique($groups));
+        $groups = array_values(array_unique([...$groups, self::PUBLIC, self::own($userId)]));
         sort($groups);
 
         return $groups;

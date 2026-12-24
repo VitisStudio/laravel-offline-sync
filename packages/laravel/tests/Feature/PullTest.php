@@ -38,13 +38,14 @@ function isErrorBody(TestResponse $response): bool
     return array_keys($response->json()) === ['message'] && is_string($response->json('message'));
 }
 
-it('serves an empty pull and reports the groups a new user joined', function () {
-    $pull = pull(syncUser(['company:1']), 0);
+it('serves an empty pull and reports the groups a new user joined, the server\'s own included', function () {
+    $user = syncUser(['company:1']);
+    $pull = pull($user, 0);
 
     $pull->assertOk()->assertExactJson([
         'cursor' => 1,
         'reset' => false,
-        'groups' => ['joined' => ['company:1', 'public'], 'left' => []],
+        'groups' => ['joined' => ["_user:{$user->id}", 'company:1', 'public'], 'left' => []],
         'changes' => [],
     ]);
     expect($pull->getContent())->toContain('"changes":{}');
