@@ -1,6 +1,6 @@
-//! An app that registers the offline sync provider and the conformance suite's fixture models,
-//! to run the crate's commands and serve its routes. `cargo run --example test_app -- migrate
-//! --force` creates the sync tables and the fixture tables, with their triggers, in the database
+//! An app that registers the offline sync provider and the conformance suite's fixture models and
+//! fixture command, to run the crate's commands and serve its routes. `cargo run --example test_app
+//! -- migrate --force` creates the sync tables and the fixture tables, with their triggers, in the database
 //! that `DATABASE_URL` names. `make:sync-fields Pile` and `make:sync-fields PilePhoto` wrote the
 //! triggers' migrations, with `APP_BASE_PATH=examples/app`.
 //!
@@ -20,13 +20,16 @@ use laravel::container::singleton;
 use laravel::db;
 use laravel::hash::PasswordHash;
 use laravel::http::Request;
-use laravel::model::{Column, create, model};
+use laravel::model::{Column, create, model, update};
 use laravel::task;
 use laravel::time::Timestamp;
+use laravel::validation::{Rule, Rules};
 use laravel_offline_sync::{
-    FieldPolicy, LoadStrategy, OfflineSyncServiceProvider, PushPipe, PushRecord, PushVerdict,
-    RegistersSyncModels as _, SyncField, SyncGroup, SyncGroupResolver, Synced,
+    Command, CommandRefused, FieldPolicy, LoadStrategy, OfflineSyncServiceProvider, PushPipe,
+    PushRecord, PushVerdict, RegistersSyncCommands as _, RegistersSyncModels as _, SyncCommand,
+    SyncField, SyncGroup, SyncGroupResolver, Synced,
 };
+use serde_json::{Value, json};
 
 laravel::db::migrations!(fn migrations = "examples/app/database/migrations");
 
@@ -161,6 +164,52 @@ impl<M: Synced> PushPipe<M> for AllowPush {
     }
 }
 
+/// The fixture command `pile.append_note` of conformance/README.md. It appends the payload's text
+/// to a pile's notes, so the notes show which commands ran and in what order. The text
+/// `forbidden` fails authorize, and `refused` is refused after its write.
+#[singleton]
+pub struct AppendNote;
+
+impl SyncCommand for AppendNote {
+    type User = TestUser;
+
+    async fn authorize(&self, command: &Command<'_, TestUser>) -> laravel::Result<bool> {
+        Ok(command.payload.get("text") != Some(&json!("forbidden")))
+    }
+
+    async fn handle(&self, command: &Command<'_, TestUser>) -> laravel::Result<Value> {
+        Rules::new()
+            .field("pile_id", [Rule::required(), Rule::string()])
+            .field("text", [Rule::required(), Rule::string()])
+            .validate(command.payload)
+            .await?;
+        let (Some(id), Some(text)) = (
+            command.payload["pile_id"].as_str(),
+            command.payload["text"].as_str(),
+        ) else {
+            unreachable!("the rules checked both strings");
+        };
+
+        let Some(mut pile) = Pile::find(id)
+            .await?
+            .filter(|pile| pile.deleted_at.is_none())
+        else {
+            return Err(CommandRefused::out_of_scope("No such pile.").into());
+        };
+        let notes = format!("{}{text}", pile.notes.as_deref().unwrap_or_default());
+        update!(pile {
+            notes: Some(notes.clone())
+        })
+        .await?;
+
+        if text == "refused" {
+            return Err(CommandRefused::business_rule("This pile takes no refusals.").into());
+        }
+
+        Ok(json!({ "notes": notes, "seq": command.seq }))
+    }
+}
+
 /// Save piles from many tasks at once, each save its own transaction, then check that
 /// sync_changes holds one version per save with no gaps and no repeats.
 #[command("sync:write-piles")]
@@ -254,6 +303,7 @@ fn main() -> ExitCode {
                 .add::<PilePhoto>()
                 .push_pipe::<Pile, AllowPush>()
                 .push_pipe::<PilePhoto, AllowPush>();
+            app.sync_commands().add::<AppendNote>("pile.append_note");
             app.discover(env!("CARGO_CRATE_NAME"));
             test_build::register(app);
         })
