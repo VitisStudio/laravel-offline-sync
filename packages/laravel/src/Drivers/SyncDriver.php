@@ -78,6 +78,12 @@ interface SyncDriver
      */
     public function transaction(Closure $callback): mixed;
 
+    /**
+     * Runs after an Eloquent write to a synced model, once the write's transaction commits. A
+     * driver that versions every write by itself does nothing here.
+     */
+    public function written(): void;
+
     /** Opens a feed that wakes on each commit that logs a change or changes a user's groups. */
     public function changeFeed(): ChangeFeed;
 

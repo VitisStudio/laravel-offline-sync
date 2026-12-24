@@ -25,6 +25,11 @@ trait Syncable
         if (! is_array($sync) || array_filter($sync, fn ($policy) => ! $policy instanceof FieldPolicy) !== []) {
             throw new LogicException(static::class.' must declare protected array $sync, mapping each synced field to a FieldPolicy case.');
         }
+
+        // A restore and a force delete fire these too. The trigger has logged the write already;
+        // this only tells a driver that numbers writes after their commit to do so.
+        static::saved(fn (self $model) => OfflineSync::written($model->getConnectionName()));
+        static::deleted(fn (self $model) => OfflineSync::written($model->getConnectionName()));
     }
 
     /** @return array<string, FieldPolicy> */
