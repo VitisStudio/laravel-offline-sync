@@ -6,13 +6,18 @@ use Illuminate\Broadcasting\BroadcastManager;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\ServiceProvider;
 use LogicException;
+use VitisStudio\OfflineSync\Commands\CommandStore;
 use VitisStudio\OfflineSync\Console\CheckCommand;
 use VitisStudio\OfflineSync\Console\InstallCommand;
 use VitisStudio\OfflineSync\Console\MakeSyncFieldsCommand;
 use VitisStudio\OfflineSync\Console\NudgeCommand;
 use VitisStudio\OfflineSync\Console\PruneCommand;
 use VitisStudio\OfflineSync\Console\SchemaCommand;
+use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Groups\SyncGroupResolver;
+use VitisStudio\OfflineSync\Nudge\NudgeStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
+use VitisStudio\OfflineSync\Push\PushStore;
 
 class OfflineSyncServiceProvider extends ServiceProvider
 {
@@ -24,6 +29,12 @@ class OfflineSyncServiceProvider extends ServiceProvider
         $this->app->bind(SyncGroupResolver::class, fn ($app) => $app->make(
             config('offline-sync.resolver') ?? throw new LogicException("Set 'resolver' in config/offline-sync.php to the app's ".SyncGroupResolver::class.'.'),
         ));
+
+        // Each store holds the database-specific statements of one lane, so the connection's driver picks it.
+        $this->app->bind(PullStore::class, fn () => OfflineSync::driver()->pullStore());
+        $this->app->bind(PushStore::class, fn () => OfflineSync::driver()->pushStore());
+        $this->app->bind(NudgeStore::class, fn () => OfflineSync::driver()->nudgeStore());
+        $this->app->bind(CommandStore::class, fn () => OfflineSync::driver()->commandStore());
     }
 
     public function boot(): void

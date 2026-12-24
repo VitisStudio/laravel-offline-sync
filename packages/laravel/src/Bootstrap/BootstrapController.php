@@ -8,13 +8,13 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 use VitisStudio\OfflineSync\Enums\LoadStrategy;
 use VitisStudio\OfflineSync\Groups\UserGroups;
 use VitisStudio\OfflineSync\Protocol;
-use VitisStudio\OfflineSync\Pull\PostgresPullStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
 use VitisStudio\OfflineSync\Pull\SyncModels;
 
 /** GET /sync/bootstrap: the rows of every Instant model in the requested groups, as a line stream. */
 final class BootstrapController
 {
-    public function __invoke(Request $request, UserGroups $userGroups, PostgresPullStore $store, RowStream $stream): JsonResponse|StreamedResponse
+    public function __invoke(Request $request, UserGroups $userGroups, PullStore $store, RowStream $stream): JsonResponse|StreamedResponse
     {
         $schema = Protocol::queryInteger($request->query('schema'));
         // An empty groups parameter is a bad request, not an absent one, even after middleware

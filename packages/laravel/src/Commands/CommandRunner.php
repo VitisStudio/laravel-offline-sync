@@ -17,7 +17,7 @@ final class CommandRunner
 {
     private const int JSON = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR;
 
-    public function __construct(private readonly PostgresCommandStore $store) {}
+    public function __construct(private readonly CommandStore $store) {}
 
     /**
      * Stores the push's new commands, then runs every command of the device that is next in seq

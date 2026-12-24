@@ -18,7 +18,7 @@ final class Nudger
     private ?int $handled = null;
 
     public function __construct(
-        private readonly PostgresNudgeStore $store,
+        private readonly NudgeStore $store,
         private readonly Dispatcher $events,
     ) {}
 

@@ -3,7 +3,11 @@
 namespace VitisStudio\OfflineSync\Drivers;
 
 use Closure;
+use VitisStudio\OfflineSync\Commands\CommandStore;
 use VitisStudio\OfflineSync\Nudge\ChangeFeed;
+use VitisStudio\OfflineSync\Nudge\NudgeStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
+use VitisStudio\OfflineSync\Push\PushStore;
 
 /**
  * Everything about the version log that depends on the database. The app's writes never call
@@ -76,4 +80,12 @@ interface SyncDriver
 
     /** Opens a feed that wakes on each commit that logs a change or changes a user's groups. */
     public function changeFeed(): ChangeFeed;
+
+    public function pullStore(): PullStore;
+
+    public function pushStore(): PushStore;
+
+    public function nudgeStore(): NudgeStore;
+
+    public function commandStore(): CommandStore;
 }

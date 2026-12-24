@@ -5,7 +5,7 @@ namespace VitisStudio\OfflineSync\Groups;
 use Illuminate\Contracts\Auth\Authenticatable;
 use LogicException;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
-use VitisStudio\OfflineSync\Pull\PostgresPullStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
 
 /**
  * Keeps sync_user_groups equal to the resolver's latest answer for each user. Each change in
@@ -27,7 +27,7 @@ final class UserGroups
 
     public function __construct(
         private readonly SyncGroupResolver $resolver,
-        private readonly PostgresPullStore $store,
+        private readonly PullStore $store,
     ) {}
 
     /**

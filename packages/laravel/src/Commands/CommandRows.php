@@ -2,7 +2,7 @@
 
 namespace VitisStudio\OfflineSync\Commands;
 
-use VitisStudio\OfflineSync\Pull\PostgresPullStore;
+use VitisStudio\OfflineSync\Pull\PullStore;
 
 /** The pull rows of a user's own commands, which the log lists in the user's reserved group. */
 final class CommandRows
@@ -13,8 +13,8 @@ final class CommandRows
     private const array FIELDS = ['seq', 'name', 'payload', 'status', 'reason', 'message', 'result'];
 
     public function __construct(
-        private readonly PostgresCommandStore $store,
-        private readonly PostgresPullStore $pullStore,
+        private readonly CommandStore $store,
+        private readonly PullStore $pullStore,
     ) {}
 
     /**
