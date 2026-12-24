@@ -1,0 +1,22 @@
+{
+	"changes": [
+		{
+			"table": "piles",
+			"id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+			"outcome": "rejected",
+			"reason": "business_rule",
+			"message": "This pile is signed off.",
+			"server_fields": {
+				"notes": {
+					"value": "Refusal at 30 ft",
+					"version": 12
+				},
+				"hours": {
+					"value": 6,
+					"version": 14
+				}
+			}
+		}
+	],
+	"commands": []
+}

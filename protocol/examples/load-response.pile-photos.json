@@ -1,0 +1,55 @@
+[
+	{
+		"table": "pile_photos",
+		"row": {
+			"id": "01JFZ9A2C5E8G1J4L7N0Q3S6U9",
+			"pile_id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+			"caption": "Before driving",
+			"_field_versions": {
+				"pile_id": 9,
+				"caption": 9
+			},
+			"_groups": [
+				"company:7",
+				"project:12"
+			]
+		}
+	},
+	{
+		"table": "pile_photos",
+		"row": {
+			"id": "01JFZ9A2C5E8G1J4L7N0Q3S6UA",
+			"pile_id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+			"caption": "After driving",
+			"_field_versions": {
+				"pile_id": 11,
+				"caption": 11
+			},
+			"_groups": [
+				"company:7",
+				"project:12"
+			]
+		}
+	},
+	{
+		"table": "equipment",
+		"row": {
+			"id": "01JFZ9B3D6F9H2K5M8P1R4T7W0",
+			"name": "Vibratory hammer",
+			"_field_versions": {
+				"name": 2
+			},
+			"_groups": [
+				"company:7"
+			]
+		}
+	},
+	{
+		"cursor": 14,
+		"groups": [
+			"company:7",
+			"crew:3",
+			"project:12"
+		]
+	}
+]

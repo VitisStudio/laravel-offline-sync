@@ -1,0 +1,21 @@
+{
+	"changes": [
+		{
+			"table": "piles",
+			"id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+			"fields": {
+				"notes": {
+					"outcome": "applied",
+					"version": 15
+				},
+				"hours": {
+					"outcome": "rejected",
+					"reason": "field_conflict",
+					"server_value": 8,
+					"server_version": 14
+				}
+			}
+		}
+	],
+	"commands": []
+}

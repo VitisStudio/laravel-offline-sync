@@ -1,0 +1,27 @@
+{
+	"cursor": 14,
+	"reset": false,
+	"groups": {
+		"joined": [],
+		"left": []
+	},
+	"changes": {
+		"piles": {
+			"created": [
+				{
+					"id": "01JFZ8T3M6Q2W9D4H7K1N5R8VB",
+					"status": "driven",
+					"_field_versions": {
+						"status": 13
+					},
+					"_groups": [
+						"company:7",
+						"project:12"
+					]
+				}
+			],
+			"upserted": [],
+			"deleted": []
+		}
+	}
+}

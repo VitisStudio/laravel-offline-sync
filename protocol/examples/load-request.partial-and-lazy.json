@@ -1,0 +1,12 @@
+{
+	"requests": [
+		{
+			"table": "pile_photos",
+			"key": "pile_id",
+			"value": "01JFZ8T3M6Q2W9D4H7K1N5R8VB"
+		},
+		{
+			"table": "equipment"
+		}
+	]
+}
