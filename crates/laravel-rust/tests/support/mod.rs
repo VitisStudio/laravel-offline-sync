@@ -15,9 +15,9 @@ use laravel::str::Ulid;
 use laravel::time::Timestamp;
 use laravel::{Application, db::AssertSqlSafe};
 use laravel_offline_sync::{
-    FieldPolicy, OfflineSyncServiceProvider, PullPipe, PushPipe, PushRecord, PushVerdict,
-    RegistersSyncCommands as _, RegistersSyncModels as _, SYNC_TABLES_SQL, SyncCommands, SyncField,
-    SyncGroup, SyncGroupResolver, SyncModels, Synced,
+    FieldPolicy, LoadKey, LoadStrategy, OfflineSyncServiceProvider, PullPipe, PushPipe, PushRecord,
+    PushVerdict, RegistersSyncCommands as _, RegistersSyncModels as _, SYNC_TABLES_SQL,
+    SyncCommands, SyncField, SyncGroup, SyncGroupResolver, SyncModels, Synced,
 };
 use serde_json::Value;
 
@@ -72,6 +72,85 @@ impl Synced for PilePhoto {
         SyncGroup::column("o'brien", PilePhoto::pile_id),
     ];
     const DELETED_AT: Column<Self, Option<Timestamp>> = PilePhoto::removed_at;
+}
+
+/// A photo that a client loads by its pile, and that reaches its groups through the pile, as the
+/// PHP package's tests/Fixtures/PilePhoto.php.
+#[model(table = "pile_photos")]
+pub struct PartialPhoto {
+    pub id: String,
+    pub pile_id: String,
+    pub caption: Option<String>,
+    pub removed_at: Option<Timestamp>,
+}
+
+impl Synced for PartialPhoto {
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(PartialPhoto::pile_id, FieldPolicy::LastWriterWins),
+        SyncField::new(PartialPhoto::caption, FieldPolicy::LastWriterWins),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::sql(
+            "company",
+            "(SELECT company_id FROM piles WHERE id = NEW.pile_id)",
+        ),
+        SyncGroup::sql(
+            "project",
+            "(SELECT project_id FROM piles WHERE id = NEW.pile_id)",
+        ),
+    ];
+    const DELETED_AT: Column<Self, Option<Timestamp>> = PartialPhoto::removed_at;
+    const LOAD: LoadStrategy = LoadStrategy::Partial;
+    const LOAD_KEYS: &[LoadKey<Self>] = &[LoadKey::new(PartialPhoto::pile_id)];
+}
+
+/// The models of the bootstrap and load tests: piles, which bootstrap, behind the pipe that hides
+/// some from user 2, and photos, which load by their pile.
+pub fn stream_models(models: &mut SyncModels) {
+    models
+        .add::<Pile>()
+        .add::<PartialPhoto>()
+        .pull_pipe::<Pile, HiddenFromTwo>();
+}
+
+/// The sync tables, the fixture tables, and the triggers of [`stream_models`].
+pub async fn install_stream_models() -> laravel::Result<()> {
+    create_tables().await?;
+    run(laravel_offline_sync::trigger_sql(
+        &laravel_offline_sync::SyncedTable::of::<Pile>(),
+    ))
+    .await?;
+    run(laravel_offline_sync::trigger_sql(
+        &laravel_offline_sync::SyncedTable::of::<PartialPhoto>(),
+    ))
+    .await
+}
+
+/// The lines of a bootstrap or load stream: its row lines, then its end line.
+pub fn stream_lines(body: &str) -> (Vec<Value>, Value) {
+    assert!(
+        body.ends_with('\n'),
+        "a stream ends with a newline: {body:?}"
+    );
+    let mut lines: Vec<Value> = body
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each line is JSON"))
+        .collect();
+    let end = lines.pop().expect("a stream has an end line");
+    assert!(
+        end.get("cursor").is_some() && end.get("groups").is_some(),
+        "{end}"
+    );
+
+    (lines, end)
+}
+
+/// The ids of a stream's rows of one table, in stream order.
+pub fn streamed_ids(rows: &[Value], table: &str) -> Vec<String> {
+    rows.iter()
+        .filter(|line| line["table"] == table)
+        .map(|line| line["row"]["id"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 pub const FIXTURE_TABLES_SQL: &str = "
@@ -194,13 +273,18 @@ fn configure(
     base_path: &str,
     models: fn(&mut SyncModels),
     commands: fn(&mut SyncCommands),
+    envs: &[(&str, &str)],
 ) -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("DATABASE_URL", database_url.as_str()),
-            ("APP_BASE_PATH", base_path),
-        ])
+        .with_envs(
+            [
+                ("DATABASE_URL", database_url.as_str()),
+                ("APP_BASE_PATH", base_path),
+            ]
+            .into_iter()
+            .chain(envs.iter().copied()),
+        )
         .with_providers(|providers| {
             providers.add(OfflineSyncServiceProvider);
         })
@@ -236,8 +320,18 @@ pub async fn app_with_commands(
     models: fn(&mut SyncModels),
     commands: fn(&mut SyncCommands),
 ) -> (Application, tempfile_dir::Dir) {
+    app_with_envs(name, models, commands, &[]).await
+}
+
+/// [`app_with_commands`] with more environment variables, such as a setting of the package.
+pub async fn app_with_envs(
+    name: &str,
+    models: fn(&mut SyncModels),
+    commands: fn(&mut SyncCommands),
+    envs: &[(&str, &str)],
+) -> (Application, tempfile_dir::Dir) {
     let database = format!("offline_sync_{name}");
-    let server = configure(database_url("postgres"), ".", models, commands);
+    let server = configure(database_url("postgres"), ".", models, commands, &[]);
     server
         .scope(async || -> laravel::Result<()> {
             db::default_connection()?
@@ -258,7 +352,7 @@ pub async fn app_with_commands(
     let dir = tempfile_dir::Dir::new(name);
 
     (
-        configure(database_url(&database), dir.path(), models, commands),
+        configure(database_url(&database), dir.path(), models, commands, envs),
         dir,
     )
 }
