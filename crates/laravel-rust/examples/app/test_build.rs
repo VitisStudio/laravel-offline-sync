@@ -86,7 +86,7 @@ pub async fn reset(holds: Inject<Holds>) -> laravel::Result<NoContent> {
     // triggers refuse TRUNCATE, which skips the log, so the reset turns triggers off.
     db::query!(
         "SET session_replication_role = replica;
-        TRUNCATE test_users, piles, pile_photos, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes RESTART IDENTITY;
+        TRUNCATE test_users, piles, pile_photos, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes RESTART IDENTITY;
         SET session_replication_role = DEFAULT;"
     )
     .unprepared()
