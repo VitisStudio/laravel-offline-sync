@@ -1,0 +1,13 @@
+# The workbench app for `vendor/bin/testbench` and the tests. A real environment variable wins over each value here.
+laravel: '@testbench'
+
+providers:
+  - VitisStudio\OfflineSync\OfflineSyncServiceProvider
+
+env:
+  - DB_CONNECTION=pgsql
+  - DB_HOST=127.0.0.1
+  - DB_PORT=5432
+  - DB_DATABASE=sync
+  - DB_USERNAME=postgres
+  - DB_PASSWORD=postgres
