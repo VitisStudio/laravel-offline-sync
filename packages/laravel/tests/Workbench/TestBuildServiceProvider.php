@@ -37,5 +37,8 @@ class TestBuildServiceProvider extends ServiceProvider
 
         Route::post('_sync-test/reset', [TestBuildController::class, 'reset']);
         Route::post('_sync-test/seed', [TestBuildController::class, 'seed']);
+        Route::post('_sync-test/await', [TestBuildController::class, 'await']);
+        Route::post('_sync-test/release', [TestBuildController::class, 'release']);
+        Route::post('_sync-test/groups', [TestBuildController::class, 'groups']);
     }
 }
