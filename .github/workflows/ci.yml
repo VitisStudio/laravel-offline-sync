@@ -258,11 +258,11 @@ jobs:
           cat "$RUNNER_TEMP/serve.log"
           exit 1
 
-      - name: Run the pull and push scenarios
+      - name: Run the pull, push, command and group scenarios
         working-directory: conformance
         run: |
           vendor/bin/pest --testsuite=scenarios --colors=never \
-            --filter='serves an empty pull|never skips a write|serves a pull from cursor 0|refuses an offline edit of a reject field|keeps both edits|overrides a write to a server-owned field|refuses an edit to a record that was deleted|refuses a refused edit again|refuses a refused record again|answers a resend after a lost response|refuses a guessed id|reports joined and left groups|settles two overlapping pushes'
+            --filter='serves an empty pull|never skips a write|serves a pull from cursor 0|refuses an offline edit of a reject field|keeps both edits|overrides a write to a server-owned field|refuses an edit to a record that was deleted|refuses a refused edit again|refuses a refused record again|answers a resend after a lost response|refuses a guessed id|reports joined and left groups|settles two overlapping pushes|runs the commands of one device in seq order|runs a resent command id once|refuses a command with an unknown name'
 
       - name: Show the server log
         if: failure()
