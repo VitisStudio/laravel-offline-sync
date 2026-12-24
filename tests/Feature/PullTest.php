@@ -124,6 +124,20 @@ it('lists a soft-deleted record as deleted', function () {
     expect(pull($user, $cursor)->json('changes.piles'))->toBe(['upserted' => [], 'deleted' => [$pile->id]]);
 });
 
+it('lists a deleted record with a numeric id as a string', function () {
+    $user = syncUser(['company:7']);
+    $pile = new Pile(['company_id' => 7, 'project_id' => 1]);
+    $pile->id = '42';
+    $pile->save();
+    $cursor = pull($user, 0)->json('cursor');
+
+    $pile->delete();
+    $pull = pull($user, $cursor)->assertOk();
+
+    expect($pull->json('changes.piles.deleted'))->toBe(['42'])
+        ->and($pull->getContent())->toContain('"deleted":["42"]');
+});
+
 it('lists a record that the app moved out of the user\'s groups as deleted', function () {
     $user = syncUser(['project:1']);
     $pile = Pile::create(['company_id' => 7, 'project_id' => 1]);
