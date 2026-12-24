@@ -132,6 +132,19 @@ final readonly class PostgresDriver implements SyncDriver
         return $this->groupsOverlap("{$function}(".self::identifier($table->table).')', $groups);
     }
 
+    public function rowSyncColumns(SyncedTable $table): array
+    {
+        [$function] = $this->names($table);
+        $qualified = self::identifier($table->table);
+        $key = $qualified.'.'.self::identifier($table->key);
+
+        return [
+            "(SELECT coalesce(json_object_agg(v.field, v.version ORDER BY v.field), '{}') FROM sync_field_versions v WHERE v.table_name = ? AND v.record_id = {$key}::text) AS _sync_field_versions, "
+            ."array_to_json({$function}({$qualified})) AS _sync_groups",
+            [$table->table],
+        ];
+    }
+
     public function transaction(Closure $callback): mixed
     {
         return $this->db->transaction(function () use ($callback) {

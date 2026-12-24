@@ -49,7 +49,7 @@ final class VisibleRecords
 
         foreach (array_keys($listed) as $id) {
             if (isset($visible[$id])) {
-                $upserted[] = $this->row($visible[$id], $fields, $versions[$id] ?? [], $recordGroups[$id]);
+                $upserted[] = self::row($visible[$id], $fields, $versions[$id] ?? [], $recordGroups[$id]);
             } else {
                 $deleted[] = $id;
             }
@@ -59,12 +59,14 @@ final class VisibleRecords
     }
 
     /**
+     * A row as protocol.md's Rows section shapes it, for a pull, a bootstrap or a load.
+     *
      * @param  list<string>  $fields
      * @param  array<string, int>  $versions
      * @param  list<string>  $groups
      * @return array<string, mixed>
      */
-    private function row(Model $row, array $fields, array $versions, array $groups): array
+    public static function row(Model $row, array $fields, array $versions, array $groups): array
     {
         $attributes = $row->attributesToArray();
         $values = [];

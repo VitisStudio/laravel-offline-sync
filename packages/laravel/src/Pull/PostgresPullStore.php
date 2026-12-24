@@ -77,6 +77,30 @@ final class PostgresPullStore
     }
 
     /**
+     * The cursor of a stream's end line and the user's current groups, in one statement, with
+     * the pull's cursor rule. A stream reads it before its first row, so every change at or
+     * below the cursor has committed before any row is read, and the next pull from the
+     * cursor lists every change that the rows may have missed.
+     */
+    public function head(string $userId): StreamHead
+    {
+        $row = DB::selectOne(<<<'SQL'
+            SELECT
+                greatest(
+                    coalesce((SELECT max(version) FROM sync_changes), 0),
+                    coalesce((SELECT max(greatest(joined_version, left_version)) FROM sync_user_groups WHERE user_id = ?), 0),
+                    (SELECT coalesce(max(pruned_through), 0) FROM sync_prunes)
+                ) AS cursor,
+                coalesce((
+                    SELECT array_to_json(array_agg(group_key ORDER BY group_key COLLATE "C"))
+                    FROM sync_user_groups WHERE user_id = ? AND left_version IS NULL
+                ), '[]') AS groups
+            SQL, [$userId, $userId]);
+
+        return new StreamHead((int) $row->cursor, json_decode($row->groups));
+    }
+
+    /**
      * @param  list<string>  $ids
      * @return array<string, array<string, int>>
      */

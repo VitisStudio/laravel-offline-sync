@@ -4,8 +4,11 @@ namespace VitisStudio\OfflineSync\Pull;
 
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
+use ReflectionClass;
+use VitisStudio\OfflineSync\Attributes\SyncLoad;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Drivers\TriggerState;
+use VitisStudio\OfflineSync\Enums\LoadStrategy;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 
 /** One entry of config('offline-sync.models'), checked against the fail-closed rule. */
@@ -68,5 +71,17 @@ final readonly class SyncModel
     public function fields(): array
     {
         return array_keys((new $this->class)->syncFields());
+    }
+
+    /** The model's #[SyncLoad], from the nearest class that declares one, as a subclass inherits it. */
+    public function load(): SyncLoad
+    {
+        for ($class = new ReflectionClass($this->class); $class !== false; $class = $class->getParentClass()) {
+            if ($attribute = $class->getAttributes(SyncLoad::class)[0] ?? null) {
+                return $attribute->newInstance();
+            }
+        }
+
+        return new SyncLoad(LoadStrategy::Instant);
     }
 }
