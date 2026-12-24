@@ -1,0 +1,199 @@
+//! The fixture models, their tables, and an app on a database of its own whose writes commit.
+//! The sync triggers fire at commit, and `#[laravel::test]` never commits, so the version log
+//! tests run in plain tokio tests instead.
+
+#![allow(dead_code)]
+
+use laravel::db;
+use laravel::model::{Column, model};
+use laravel::str::Ulid;
+use laravel::time::Timestamp;
+use laravel::{Application, db::AssertSqlSafe};
+use laravel_offline_sync::{
+    FieldPolicy, OfflineSyncServiceProvider, RegistersSyncModels as _, SYNC_TABLES_SQL, SyncField,
+    SyncGroup, Synced,
+};
+use serde_json::Value;
+
+/// The PHP package's tests/Fixtures/Pile.php.
+#[model]
+pub struct Pile {
+    pub id: Ulid,
+    pub company_id: i64,
+    pub project_id: i64,
+    pub status: Option<String>,
+    pub notes: Option<String>,
+    pub hours: Option<i64>,
+    pub deleted_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Synced for Pile {
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(Pile::project_id, FieldPolicy::LastWriterWins),
+        SyncField::new(Pile::status, FieldPolicy::LastWriterWins),
+        SyncField::new(Pile::notes, FieldPolicy::LastWriterWins),
+        SyncField::new(Pile::hours, FieldPolicy::Reject),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::column("company", Pile::company_id),
+        SyncGroup::column("project", Pile::project_id),
+    ];
+    const DELETED_AT: Column<Self, Option<Timestamp>> = Pile::deleted_at;
+}
+
+/// The other two group forms, a quote in a group name, and a deleted_at of another name.
+#[model]
+pub struct PilePhoto {
+    pub id: String,
+    pub pile_id: String,
+    pub caption: Option<String>,
+    pub removed_at: Option<Timestamp>,
+}
+
+impl Synced for PilePhoto {
+    const FIELDS: &[SyncField<Self>] = &[SyncField::new(
+        PilePhoto::caption,
+        FieldPolicy::LastWriterWins,
+    )];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::literal("public"),
+        SyncGroup::sql(
+            "project",
+            "(SELECT project_id FROM piles WHERE id = NEW.pile_id)",
+        ),
+        SyncGroup::column("o'brien", PilePhoto::pile_id),
+    ];
+    const DELETED_AT: Column<Self, Option<Timestamp>> = PilePhoto::removed_at;
+}
+
+pub const FIXTURE_TABLES_SQL: &str = "
+CREATE TABLE piles (
+    id text PRIMARY KEY,
+    company_id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    status text,
+    notes text,
+    hours bigint,
+    deleted_at timestamp(0),
+    created_at timestamp(0) NOT NULL,
+    updated_at timestamp(0) NOT NULL
+);
+CREATE TABLE pile_photos (id text PRIMARY KEY, pile_id text NOT NULL, caption text, removed_at timestamp(0));
+";
+
+fn database_url(database: &str) -> String {
+    let url =
+        std::env::var("DATABASE_URL").expect("DATABASE_URL names the Postgres server to test on");
+    let (server, _) = url
+        .rsplit_once('/')
+        .expect("DATABASE_URL ends in a database name");
+
+    format!("{server}/{database}")
+}
+
+fn configure(database_url: String, base_path: &str) -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("DATABASE_URL", database_url.as_str()),
+            ("APP_BASE_PATH", base_path),
+        ])
+        .with_providers(|providers| {
+            providers.add(OfflineSyncServiceProvider);
+        })
+        .with_services(|app| {
+            app.sync_models().add::<Pile>().add::<PilePhoto>();
+        })
+        .create()
+}
+
+/// An app on a new, empty database named after the test, and a base path of its own, for the
+/// migrations `make:sync-fields` writes.
+pub async fn app(name: &str) -> (Application, tempfile_dir::Dir) {
+    let database = format!("offline_sync_{name}");
+    let server = configure(database_url("postgres"), ".");
+    server
+        .scope(async || -> laravel::Result<()> {
+            db::default_connection()?
+                .query(AssertSqlSafe(format!(
+                    "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+                )))
+                .statement()
+                .await?;
+            db::default_connection()?
+                .query(AssertSqlSafe(format!("CREATE DATABASE {database}")))
+                .statement()
+                .await?;
+            Ok(())
+        })
+        .await
+        .expect("the test database is created");
+
+    let dir = tempfile_dir::Dir::new(name);
+
+    (configure(database_url(&database), dir.path()), dir)
+}
+
+/// The sync tables and the fixture tables, without their triggers.
+pub async fn create_tables() -> laravel::Result<()> {
+    db::default_connection()?
+        .query(SYNC_TABLES_SQL)
+        .unprepared()
+        .await?;
+    db::default_connection()?
+        .query(FIXTURE_TABLES_SQL)
+        .unprepared()
+        .await?;
+
+    Ok(())
+}
+
+pub async fn run(sql: String) -> laravel::Result<()> {
+    db::default_connection()?
+        .query(AssertSqlSafe(sql))
+        .unprepared()
+        .await?;
+
+    Ok(())
+}
+
+/// Each committed change as `[version, table, id, op, groups]`, in version order.
+pub async fn changes() -> laravel::Result<Vec<Value>> {
+    let json = db::default_connection()?.query(
+        "SELECT coalesce(json_agg(json_build_array(version, table_name, record_id, op, groups) ORDER BY version), '[]')::text
+        FROM sync_changes",
+    )
+    .scalar::<String>()
+    .await?
+    .unwrap_or_default();
+
+    Ok(serde_json::from_str(&json).expect("Postgres returns JSON"))
+}
+
+/// A directory under the system temp directory, removed when dropped.
+pub mod tempfile_dir {
+    pub struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        pub fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("offline-sync-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("the temp directory is created");
+
+            Self(path)
+        }
+
+        pub fn path(&self) -> &str {
+            self.0.to_str().expect("a UTF-8 temp path")
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
