@@ -6,6 +6,7 @@ use Closure;
 use Generator;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
@@ -73,12 +74,29 @@ final class RowStream
         [$columns, $columnBindings] = $driver->rowSyncColumns($table);
         $query->selectRaw($columns, $columnBindings);
         $fields = $model->fields();
+        $members = $driver->groupMembers($table, $groups, self::CHUNK);
+        $rows = $members === null
+            ? $query->lazyById(self::CHUNK, "{$table->table}.{$table->key}", $table->key)
+            : self::byMembers($query, $members, "{$table->table}.{$table->key}");
 
-        foreach ($query->lazyById(self::CHUNK, "{$table->table}.{$table->key}", $table->key) as $row) {
+        foreach ($rows as $row) {
             $sync = $row->getAttributes();
-            $groups = array_values(array_unique(array_filter(json_decode($sync['_sync_groups']), fn ($group) => $group !== null)));
+            $rowGroups = array_values(array_unique(array_filter(json_decode($sync['_sync_groups']), fn ($group) => $group !== null)));
 
-            yield ['table' => $table->table, 'row' => VisibleRecords::row($row, $fields, json_decode($sync['_sync_field_versions'], true), $groups)];
+            yield ['table' => $table->table, 'row' => VisibleRecords::row($row, $fields, json_decode($sync['_sync_field_versions'], true), $rowGroups)];
+        }
+    }
+
+    /**
+     * The query's rows among each chunk of member keys, one statement per chunk.
+     *
+     * @param  iterable<list<string>>  $members
+     * @return Generator<Model>
+     */
+    private static function byMembers(Builder $query, iterable $members, string $key): Generator
+    {
+        foreach ($members as $keys) {
+            yield from (clone $query)->whereIn($key, $keys)->orderBy($key)->get();
         }
     }
 }

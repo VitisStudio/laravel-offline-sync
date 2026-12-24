@@ -178,6 +178,7 @@ MySQL has no deferred trigger and no lock that ends with the commit, so on MySQL
 - The stamper runs after each Eloquent write to a synced model commits, at the start of every pull, bootstrap and load, inside every push after the row lock and before the merge, on every poll of `sync:nudge`, and every minute from `sync:stamp`, which the package schedules on MySQL. A write that fires no model event, such as `saveQuietly()`, a builder `update()` or raw SQL, gets its version at the next of these.
 - A push reads its own versions back by an id it puts in the session variable `@offline_sync_push`, which the triggers copy into `sync_changes.push_id`. No other session sees that variable.
 - The sync groups are a JSON array under a multi-valued index. A group key is at most 255 characters on MySQL.
+- `sync_record_groups` holds each record's current groups, kept by the triggers. A bootstrap or a load reads the keys of the requested groups' records from its index, then the rows by key, so its time follows the rows it sends, not the size of the table. It holds those keys in memory, about 100 bytes each. Installing a table's triggers fills in the groups of the rows already there.
 - The push, the stamps and `OfflineSync::transaction()` run `READ COMMITTED`, as Postgres does by default, whatever the connection's isolation level.
 - With binary logging on, creating triggers needs the `SUPER` privilege or `log_bin_trust_function_creators = 1`, as managed MySQL services document.
 

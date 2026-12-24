@@ -68,6 +68,17 @@ interface SyncDriver
     public function rowSyncColumns(SyncedTable $table): array;
 
     /**
+     * The keys of the table's records whose groups share one with $groups, in chunks of at most
+     * $size in byte order, read from an index of each record's current groups, so the cost follows
+     * the records found and not the size of the table. The caller still checks each row's own
+     * groups. Null when the driver keeps no such index, and the caller filters every row.
+     *
+     * @param  list<string>  $groups
+     * @return iterable<list<string>>|null
+     */
+    public function groupMembers(SyncedTable $table, array $groups, int $size): ?iterable;
+
+    /**
      * Runs the callback in a transaction that writes versions in order with the log, for a
      * write that takes a version without a synced table's trigger, such as a group change.
      *

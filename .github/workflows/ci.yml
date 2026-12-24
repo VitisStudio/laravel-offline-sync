@@ -314,7 +314,7 @@ jobs:
           mysql -h 127.0.0.1 -uroot -proot -e 'CREATE DATABASE protocol_ddl'
           mysql -h 127.0.0.1 -uroot -proot protocol_ddl < protocol/sql/mysql/sync_tables.sql
           count=$(mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'protocol_ddl' AND TABLE_NAME LIKE 'sync\_%'")
-          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
+          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
 
       - name: Install dependencies
         run: composer update --no-interaction --no-progress --prefer-dist
@@ -327,4 +327,4 @@ jobs:
           php vendor/bin/testbench db:wipe
           php vendor/bin/testbench sync:install
           count=$(mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'sync' AND TABLE_NAME LIKE 'sync\_%'")
-          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
+          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }

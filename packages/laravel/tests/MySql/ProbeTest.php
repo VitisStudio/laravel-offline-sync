@@ -25,7 +25,7 @@ function withoutPilesTriggers(Pile $model, Closure $seed): void
     $seed();
     DB::unprepared($driver->triggerSql(SyncedTable::of($model)));
     DB::update('UPDATE sync_sequence SET version = (SELECT coalesce(max(version), 0) FROM sync_changes) WHERE id = 1');
-    DB::select('ANALYZE TABLE piles, sync_changes, sync_field_versions');
+    DB::select('ANALYZE TABLE piles, sync_changes, sync_field_versions, sync_record_groups');
 }
 
 /**
@@ -217,6 +217,7 @@ it('bootstraps 5,000 of 1,000,000 rows in under 2 s at p95, with the serving pro
             SELECT LPAD(i, 26, '0'), i % 200, i % 1000, 'driven', 'Refusal at 30 ft', 6, NOW(), NOW() FROM n");
         DB::statement("INSERT INTO sync_changes (version, table_name, record_id, op, `groups`)
             SELECT ROW_NUMBER() OVER (ORDER BY id), 'piles', id, 'create', JSON_ARRAY(CONCAT('company:', company_id), CONCAT('project:', project_id)) FROM piles");
+        DB::statement('INSERT INTO sync_record_groups (table_name, record_id, `groups`) SELECT table_name, record_id, `groups` FROM sync_changes');
         DB::statement("INSERT INTO sync_field_versions (table_name, record_id, field, version)
             SELECT 'piles', c.record_id, f.field, c.version FROM sync_changes c
             CROSS JOIN JSON_TABLE('[\"company_id\", \"project_id\", \"status\", \"notes\", \"hours\"]', '$[*]' COLUMNS (field varchar(64) PATH '$')) AS f");
@@ -256,6 +257,19 @@ it('bootstraps 5,000 of 1,000,000 rows in under 2 s at p95, with the serving pro
 
         fwrite(STDOUT, sprintf("  bootstrap of %d rows on MySQL, 20 runs after 1 warm-up: p50 %.0f ms, p95 %.0f ms, max %.0f ms, serving process RSS peak %.1f MB over %d samples\n",
             $runs[0]['rows'], $timings[9], $timings[18], max($timings), max($memory), count($memory)));
+
+        // In process, the time of each statement of one bootstrap, and the plan of its first row chunk.
+        config(['offline-sync.models' => [ConformancePile::class => []], 'offline-sync.resolver' => GroupsFromUser::class]);
+        $statements = [];
+        DB::listen(function ($query) use (&$statements) {
+            $statements[] = $query;
+        });
+        test()->actingAs($user)->get('/sync/bootstrap?schema=1')->streamedContent();
+        $members = array_values(array_filter($statements, fn ($query) => str_contains($query->sql, 'FROM sync_record_groups')));
+        $chunks = array_values(array_filter($statements, fn ($query) => str_contains($query->sql, '_sync_field_versions')));
+        $chunkPlan = array_map('trim', array_filter(explode("\n", DB::scalar('EXPLAIN ANALYZE '.$chunks[0]->sql, $chunks[0]->bindings)), fn (string $line) => str_contains($line, 'on piles')));
+        fwrite(STDOUT, sprintf("  in process: member read %.1f ms, %d row chunks %s ms\n  plan of the first row chunk: %s\n",
+            $members[0]->time, count($chunks), implode(', ', array_map(fn ($query) => sprintf('%.1f', $query->time), $chunks)), implode(' | ', $chunkPlan)));
 
         expect(array_unique(array_column($runs, 'rows')))->toBe([5000])
             ->and($runs[0]['end'])->toMatchArray(['groups' => ["_user:{$user->id}", 'company:7', 'public']])
