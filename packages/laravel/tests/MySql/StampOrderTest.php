@@ -79,8 +79,15 @@ it('sees versions commit out of order once the sequencer takes no lock, so the c
     // stamps hold until they commit is gone, exactly what a sequence without the lock would be.
     DB::statement('ALTER TABLE sync_sequence ENGINE = MyISAM');
 
-    $run = watchTenStampingWriters();
+    // A violation needs two stamps to commit in the window between two snapshots, so a run can
+    // miss one by chance. Up to five runs, each from an empty log.
+    $runs = [];
 
-    expect($run['failed'])->toBe(0)
-        ->and($run['outOfOrder'])->toBeGreaterThan(0);
+    do {
+        DB::unprepared('TRUNCATE piles; TRUNCATE sync_changes; TRUNCATE sync_field_versions; UPDATE sync_sequence SET version = 0;');
+        $runs[] = watchTenStampingWriters();
+    } while (end($runs)['outOfOrder'] === 0 && count($runs) < 5);
+
+    expect(array_sum(array_column($runs, 'failed')))->toBe(0)
+        ->and(end($runs)['outOfOrder'])->toBeGreaterThan(0);
 });
