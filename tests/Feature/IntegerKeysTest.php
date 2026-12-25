@@ -128,6 +128,19 @@ it('applies a create whose id comes from the pushing device\'s block, and pulls 
     expect($pull->json('changes.crew_jobs.upserted.0.id'))->toBe($id);
 });
 
+it('answers a resend of an applied create with its stored outcome after the device registered again', function () {
+    $alice = crewUser();
+    $id = (string) (OfflineSync::registerDevice($alice, 'phone-1')->block()->first + 7);
+    $applied = jobResult(pushJobs($alice, [createJob($id)]));
+
+    OfflineSync::registerDevice($alice, 'phone-1');
+    $resent = jobResult(pushJobs($alice, [createJob($id)]));
+
+    expect($resent)->toBe($applied)
+        ->and(array_column($resent['fields'], 'outcome'))->toBe(['applied', 'applied'])
+        ->and(CrewJob::count())->toBe(1);
+});
+
 it('refuses a create outside the pushing device\'s block as validation', function (Closure $id) {
     $alice = crewUser();
     OfflineSync::registerDevice($alice, 'phone-1');
