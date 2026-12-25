@@ -36,7 +36,7 @@ final class MySqlPushStore implements PushStore
         }
     }
 
-    public function stored(array $keys): array
+    public function stored(array $keys, string $userId): array
     {
         $wanted = $ids = [];
 
@@ -49,7 +49,7 @@ final class MySqlPushStore implements PushStore
 
         foreach ($ids as $table => $records) {
             foreach (array_chunk(array_map('strval', array_keys($records)), self::CHUNK) as $chunk) {
-                $rows = DB::table('sync_mutations')->where('table_name', $table)->whereIn('record_id', $chunk)
+                $rows = DB::table('sync_mutations')->where('table_name', $table)->whereIn('record_id', $chunk)->where('user_id', $userId)
                     ->get(['record_id', 'op', 'field', 'base', 'value_hash', 'result']);
 
                 foreach ($rows as $row) {

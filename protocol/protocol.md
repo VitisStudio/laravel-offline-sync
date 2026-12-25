@@ -149,7 +149,7 @@ The server writes every change, its `sync_changes` row, its `sync_field_versions
 
 The server handles each change in this order.
 
-1. Look up the change's record result key in `sync_mutations`. When the key exists, return the stored record result and write nothing. See [Resends](#resends).
+1. Look up the change's record result key in `sync_mutations`, among the pushing user's outcomes. When the key exists, return the stored record result and write nothing. See [Resends](#resends).
 2. Load the record through the user's groups and the pull pipes, with `FOR UPDATE`. Include soft-deleted records. For a `create`, compute the groups of the pushed record. A record that exists but that the user cannot see, an `update` or `delete` of a record that never existed or whose last groups in `sync_record_groups` share none with the user's, and a `create` outside the user's groups get `out_of_scope`. The server never writes such a record.
 3. A record is deleted on the server when it is soft-deleted, or when its row is gone and its last groups in `sync_record_groups` share one with the user's. An `update` of such a record gets `deleted_on_server`. A `delete` of it gets `applied` and writes nothing.
 4. A `create` whose id already exists gets `validation`.
@@ -228,7 +228,7 @@ The server keeps the version that last wrote each field in `sync_field_versions`
 
 These rules apply to every field.
 
-- A field whose outcome key is already in `sync_mutations` gets the stored result, and the server does not write it again.
+- A field whose outcome key is already in `sync_mutations` for the pushing user gets the stored result, and the server does not write it again.
 - An `overridden` field keeps the server's value. The server still gives the field a new version and writes a `sync_changes` row, so the next pull corrects the device.
 - A push pipe that changes a pushed value makes that field `overridden`, with the pipe's value.
 - A field that is not in the model's sync map, or that fails validation, gets `rejected` with `validation`.
@@ -264,13 +264,15 @@ These rules apply to every field.
 
 ### Resends
 
-Every outcome has an outcome key. The server stores each outcome in `sync_mutations` under its key, and a unique index on the key makes the store idempotent.
+Every outcome has an outcome key. The server stores each outcome in `sync_mutations` under its key and the user who pushed it, and a unique index on both makes the store idempotent.
 
 | Result | Key |
 | --- | --- |
 | Field result | Table, record id, `op`, field, base version, and value hash |
 | Record result of a `create` or `update` | Table, record id, `op`, and the hash of the change's whole `fields` object. `field` and `base` are null. |
 | Record result of a `delete` | Table, record id, and `op`. `field`, `base`, and `value_hash` are null. |
+
+A stored outcome answers only a resend from the user who pushed it. The same change from another user is judged on its own, starting with the scope check, so a user never learns another user's outcome, or that a record outside their groups exists.
 
 The value hash is the lowercase hex SHA-256 of the value encoded as JSON, with object keys sorted and no whitespace. A server compares only hashes that it wrote, so the encoding must be stable within one server.
 
@@ -527,7 +529,7 @@ On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable uniq
 | --- | --- | --- |
 | `sync_changes` | The version log. One row for each written record, with the record's groups in a `text[]` column under a GIN index, and the writing transaction's id in `xact_id`. An index on `(table_name, record_id, version)` finds a record's newest row. | `version`, from `sync_version_seq` |
 | `sync_field_versions` | The version that last wrote each field of each record. | `table_name`, `record_id`, `field` |
-| `sync_mutations` | Every outcome, with its result as sent on the wire. | Unique index on the outcome key, `NULLS NOT DISTINCT` |
+| `sync_mutations` | Every outcome, with its result as sent on the wire. | Unique index on the outcome key and the user, `NULLS NOT DISTINCT` |
 | `sync_commands` | Commands, their status, and their results. | `id`, and unique `device_id`, `seq` |
 | `sync_user_groups` | Each user's groups, with the version at which the user joined or left each group. | `user_id`, `group_key` |
 | `sync_prunes` | Each prune that deleted changes, with the highest version it deleted. The highest `pruned_through` is the watermark of the reset check. | `pruned_through` |

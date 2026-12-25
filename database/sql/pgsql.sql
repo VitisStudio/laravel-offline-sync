@@ -46,7 +46,7 @@ CREATE TABLE sync_mutations (
 	CHECK ((outcome = 'rejected') = (reason IS NOT NULL))
 );
 
-CREATE UNIQUE INDEX sync_mutations_key_idx ON sync_mutations (table_name, record_id, op, field, base, value_hash) NULLS NOT DISTINCT;
+CREATE UNIQUE INDEX sync_mutations_key_idx ON sync_mutations (table_name, record_id, user_id, op, field, base, value_hash) NULLS NOT DISTINCT;
 CREATE INDEX sync_mutations_created_at_idx ON sync_mutations (created_at);
 
 CREATE TABLE sync_commands (

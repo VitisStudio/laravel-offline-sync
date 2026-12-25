@@ -22,12 +22,12 @@ final class PostgresPushStore implements PushStore
     }
 
     /**
-     * The stored result of each key that sync_mutations holds, by OutcomeKey::id().
+     * The stored result of each key that sync_mutations holds for this user, by OutcomeKey::id().
      *
      * @param  list<OutcomeKey>  $keys
      * @return array<string, array<string, mixed>>
      */
-    public function stored(array $keys): array
+    public function stored(array $keys, string $userId): array
     {
         $wanted = $ids = [];
 
@@ -41,8 +41,8 @@ final class PostgresPushStore implements PushStore
         foreach ($ids as $table => $records) {
             foreach (array_chunk(array_keys($records), self::CHUNK) as $chunk) {
                 $rows = DB::select(
-                    'SELECT record_id, op, field, base, value_hash, result FROM sync_mutations WHERE table_name = ? AND record_id = ANY(?::text[])',
-                    [$table, PostgresPullStore::textArray(array_map('strval', $chunk))],
+                    'SELECT record_id, op, field, base, value_hash, result FROM sync_mutations WHERE table_name = ? AND record_id = ANY(?::text[]) AND user_id = ?',
+                    [$table, PostgresPullStore::textArray(array_map('strval', $chunk)), $userId],
                 );
 
                 foreach ($rows as $row) {
@@ -71,8 +71,8 @@ final class PostgresPushStore implements PushStore
     }
 
     /**
-     * Stores each new outcome under its key. The unique index on the key makes a duplicate fail
-     * the push, so two overlapping sends of one change can never store two outcomes.
+     * Stores each new outcome under its key and the user. The unique index on both makes a
+     * duplicate fail the push, so two overlapping sends of one change can never store two outcomes.
      *
      * @param  list<array{OutcomeKey, array<string, mixed>}>  $outcomes
      */

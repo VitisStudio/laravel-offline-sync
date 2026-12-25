@@ -50,7 +50,8 @@ final class Pusher
     public function push(Authenticatable $user, array $groups, SyncModels $models, PushRequest $push): array
     {
         return $this->store->transaction(function () use ($user, $groups, $models, $push) {
-            $stored = $this->store->stored($this->keys($push->changes));
+            $userId = (string) $user->getAuthIdentifier();
+            $stored = $this->store->stored($this->keys($push->changes), $userId);
             [$rows, $existing, $gone, $versions] = $this->lock($user, $groups, $models, $push->changes);
             $drafts = [];
 
@@ -65,7 +66,7 @@ final class Pusher
             $this->store->logNow();
             $this->version($drafts);
 
-            $this->store->store(array_merge(...array_map(fn (ChangeDraft $draft) => $draft->newOutcomes(), $drafts)), (string) $user->getAuthIdentifier(), $push->device);
+            $this->store->store(array_merge(...array_map(fn (ChangeDraft $draft) => $draft->newOutcomes(), $drafts)), $userId, $push->device);
 
             return ['changes' => array_map(fn (ChangeDraft $draft) => $draft->response(), $drafts), 'commands' => $commands];
         });

@@ -118,7 +118,7 @@ async fn run(
     } = push;
 
     db::transaction(async |_| {
-        let stored = store::stored(&keys(&changes)).await?;
+        let stored = store::stored(&keys(&changes), user_id).await?;
         let mut locked = lock(ctx, models, &changes).await?;
         let mut drafts = Vec::with_capacity(changes.len());
 

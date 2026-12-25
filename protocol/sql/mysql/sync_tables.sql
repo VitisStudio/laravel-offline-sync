@@ -57,7 +57,7 @@ CREATE TABLE sync_mutations (
 	user_id varchar(255) NOT NULL,
 	device_id varchar(255) NOT NULL,
 	created_at timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-	outcome_key binary(32) AS (UNHEX(SHA2(JSON_ARRAY(table_name, record_id, op, field, base, value_hash), 256))) STORED NOT NULL,
+	outcome_key binary(32) AS (UNHEX(SHA2(JSON_ARRAY(table_name, record_id, user_id, op, field, base, value_hash), 256))) STORED NOT NULL,
 	UNIQUE KEY sync_mutations_key_idx (outcome_key),
 	KEY sync_mutations_record_idx (table_name, record_id),
 	KEY sync_mutations_created_at_idx (created_at),

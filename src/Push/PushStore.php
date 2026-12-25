@@ -18,15 +18,16 @@ interface PushStore
     public function transaction(Closure $callback): mixed;
 
     /**
-     * The stored result of each key that sync_mutations holds, by OutcomeKey::id().
+     * The stored result of each key that sync_mutations holds for this user, by OutcomeKey::id().
+     * Another user's outcome under the same key is never returned.
      *
      * @param  list<OutcomeKey>  $keys
      * @return array<string, array<string, mixed>>
      */
-    public function stored(array $keys): array;
+    public function stored(array $keys, string $userId): array;
 
     /**
-     * Stores each new outcome under its key. A duplicate key fails the push.
+     * Stores each new outcome under its key and the user. A duplicate fails the push.
      *
      * @param  list<array{OutcomeKey, array<string, mixed>}>  $outcomes
      */
