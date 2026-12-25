@@ -102,6 +102,7 @@ impl Synced for PilePhoto {
 }
 
 /// The `pile_checks` fixture table, which has no deleted_at, so a delete removes its row for good.
+/// Its groups follow its pile, so a moved pile takes its checks with it.
 #[model]
 pub struct PileCheck {
     pub id: String,
@@ -117,14 +118,8 @@ impl Synced for PileCheck {
         SyncField::new(PileCheck::result, FieldPolicy::LastWriterWins),
     ];
     const GROUPS: &[SyncGroup<Self>] = &[
-        SyncGroup::sql(
-            "company",
-            "(SELECT company_id FROM piles WHERE id = NEW.pile_id)",
-        ),
-        SyncGroup::sql(
-            "project",
-            "(SELECT project_id FROM piles WHERE id = NEW.pile_id)",
-        ),
+        SyncGroup::parent("company", PileCheck::pile_id, Pile::company_id),
+        SyncGroup::parent("project", PileCheck::pile_id, Pile::project_id),
     ];
 }
 

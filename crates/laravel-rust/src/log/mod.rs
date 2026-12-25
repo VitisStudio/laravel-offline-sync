@@ -183,15 +183,62 @@ impl SyncedTable {
         }
     }
 
-    /// The columns the trigger reads: the synced fields and the column groups.
+    /// The columns the trigger reads: the synced fields, the column groups, and the foreign keys
+    /// of the parents that groups follow.
     pub(crate) fn columns(&self) -> impl Iterator<Item = &'static str> {
         let groups = self.groups.iter().filter_map(|group| match group {
             GroupKind::Column { column, .. } => Some(*column),
             _ => None,
         });
+        let parents = self.parents().into_iter().map(|parent| parent.foreign_key);
 
-        self.fields.iter().map(|(name, _)| *name).chain(groups)
+        self.fields
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(groups)
+            .chain(parents)
     }
+
+    /// The parent rows that groups follow, one per foreign key in the order the groups first
+    /// name it, each with the parent columns its groups read. A change to one of those columns
+    /// logs the children again.
+    pub(crate) fn parents(&self) -> Vec<Parent> {
+        let mut parents: Vec<Parent> = Vec::new();
+
+        for group in &self.groups {
+            let GroupKind::Parent {
+                parent,
+                foreign_key,
+                column,
+                ..
+            } = *group
+            else {
+                continue;
+            };
+
+            match parents
+                .iter_mut()
+                .find(|known| known.foreign_key == foreign_key)
+            {
+                Some(known) if known.columns.contains(&column) => {}
+                Some(known) => known.columns.push(column),
+                None => parents.push(Parent {
+                    table: parent,
+                    foreign_key,
+                    columns: vec![column],
+                }),
+            }
+        }
+
+        parents
+    }
+}
+
+/// A parent table that a synced table's groups follow, through one foreign key.
+pub(crate) struct Parent {
+    pub(crate) table: &'static str,
+    pub(crate) foreign_key: &'static str,
+    pub(crate) columns: Vec<&'static str>,
 }
 
 /// The app's synced models, which the pull, the push and the commands work on. Add each one in a provider or

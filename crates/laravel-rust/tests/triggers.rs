@@ -64,7 +64,8 @@ async fn make_sync_fields_writes_a_migration_that_adds_deleted_at_and_installs_t
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn make_sync_fields_adds_no_deleted_at_for_a_model_that_deletes_rows_for_good() {
+async fn make_sync_fields_adds_no_deleted_at_for_a_model_that_deletes_rows_for_good_and_checks_its_parent()
+ {
     let (app, dir) = support::app_with("make_sync_fields_hard", |models| {
         models.add::<PileCheck>();
     })
@@ -73,6 +74,23 @@ async fn make_sync_fields_adds_no_deleted_at_for_a_model_that_deletes_rows_for_g
     app.scope(async || -> laravel::Result<()> {
         support::run(
             "CREATE TABLE pile_checks (id text PRIMARY KEY, pile_id text NOT NULL, result text)"
+                .to_owned(),
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    app.command("make:sync-fields PileCheck")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(
+            "piles has no column id, company_id, project_id, which a group of pile_checks follows.",
+        );
+
+    app.scope(async || -> laravel::Result<()> {
+        support::run(
+            "CREATE TABLE piles (id text PRIMARY KEY, company_id bigint, project_id bigint)"
                 .to_owned(),
         )
         .await

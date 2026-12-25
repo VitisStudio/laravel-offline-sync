@@ -6,7 +6,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 
 use laravel::auth::Authenticatable;
-use laravel::model::Column;
+use laravel::model::{Column, Model};
 
 pub(crate) use self::user_groups::{refresh, user_id};
 
@@ -59,7 +59,7 @@ pub trait SyncGroupResolver: Send + Sync + 'static {
     ) -> impl Future<Output = laravel::Result<Vec<String>>> + Send;
 }
 
-/// One sync group of a model `M`, in the three forms the PHP package's `$syncGroups` takes. The
+/// One sync group of a model `M`, in the four forms the PHP package's `$syncGroups` takes. The
 /// table's trigger computes every group from the row, so a write logs its groups however it is
 /// made.
 pub struct SyncGroup<M> {
@@ -81,6 +81,14 @@ pub(crate) enum GroupKind {
     Sql {
         name: &'static str,
         sql: &'static str,
+    },
+    /// `<name>:<column of the parent row>`, the parent being the row of `parent` whose `id` is
+    /// the row's `foreign_key`. The row moves with its parent when that column changes.
+    Parent {
+        name: &'static str,
+        parent: &'static str,
+        foreign_key: &'static str,
+        column: &'static str,
     },
 }
 
@@ -112,5 +120,23 @@ impl<M> SyncGroup<M> {
     #[must_use]
     pub const fn sql(name: &'static str, sql: &'static str) -> Self {
         Self::new(GroupKind::Sql { name, sql })
+    }
+
+    /// The group `<name>:<parent column>` read from the parent row that `foreign_key` points at
+    /// by its `id`, such as `SyncGroup::parent("project", PileCheck::pile_id, Pile::project_id)`,
+    /// which PHP writes `'project' => ['piles', 'pile_id', 'project_id']`. The parent's table gets
+    /// a trigger that logs the row again when that column changes, so the row moves with it.
+    #[must_use]
+    pub const fn parent<P: Model, T, U>(
+        name: &'static str,
+        foreign_key: Column<M, T>,
+        column: Column<P, U>,
+    ) -> Self {
+        Self::new(GroupKind::Parent {
+            name,
+            parent: P::META.table,
+            foreign_key: foreign_key.name(),
+            column: column.name(),
+        })
     }
 }

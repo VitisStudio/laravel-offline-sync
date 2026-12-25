@@ -4,7 +4,7 @@
 
 use laravel::db;
 
-use super::SyncedTable;
+use super::{Parent, SyncedTable};
 use crate::groups::GroupKind;
 
 /// Whether a table's trigger is the one its declaration compiles to.
@@ -16,8 +16,8 @@ pub enum TriggerState {
     Current,
 }
 
-/// The table's groups function, log function, row trigger and truncate trigger, then the current
-/// groups of the rows already in the table, so a bootstrap finds rows written before the trigger
+/// The table's groups function, log function, row trigger and truncate trigger, a follow trigger
+/// on each parent that its groups follow, then the current groups of the rows already in the table, so a bootstrap finds rows written before the trigger
 /// or under another groups declaration. `CREATE TRIGGER` holds off writes to the table until these
 /// statements commit, so none is missed. Running it again brings an existing trigger up to date.
 #[must_use]
@@ -29,10 +29,11 @@ pub fn trigger_sql(table: &SyncedTable) -> String {
 
     format!(
         "{}
-DELETE FROM sync_record_groups WHERE table_name = {name};
+{}DELETE FROM sync_record_groups WHERE table_name = {name};
 INSERT INTO sync_record_groups (table_name, record_id, groups)
 SELECT {name}, t.{key}::text, array_remove({groups}(t), NULL) FROM {qualified} t;",
-        log_trigger_sql(table)
+        log_trigger_sql(table),
+        follow_sql(table)
     )
 }
 
@@ -91,9 +92,39 @@ pub async fn trigger_state(table: &SyncedTable) -> laravel::Result<TriggerState>
 
     Ok(match triggers {
         0 => TriggerState::Missing,
-        2 if current => TriggerState::Current,
+        2 if current && follows_current(table, &connection).await? => TriggerState::Current,
         _ => TriggerState::Stale,
     })
+}
+
+/// Whether each parent that the table's groups follow has the current follow trigger.
+async fn follows_current(
+    table: &SyncedTable,
+    connection: &db::Connection,
+) -> laravel::Result<bool> {
+    for parent in table.parents() {
+        let follow = follow_name(table, &parent);
+        let function = format!("{}()", identifier(&follow));
+        let qualified = identifier(parent.table);
+        let installed = db::query!(
+            connection,
+            "SELECT
+                (SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure({function})) AS function,
+                (SELECT count(*) FROM pg_trigger WHERE tgrelid = to_regclass({qualified}) AND tgname = {follow}) AS triggers"
+        )
+        .select_one()
+        .await?
+        .expect("a SELECT without FROM returns one row");
+
+        if installed.try_get::<i64>("triggers")? != 1
+            || installed.try_get::<Option<String>>("function")?.as_deref()
+                != Some(&follow_body(table, &parent))
+        {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
 }
 
 fn names(table: &SyncedTable) -> [String; 4] {
@@ -114,6 +145,18 @@ fn groups_body(table: &SyncedTable) -> String {
                 identifier(column)
             ),
             GroupKind::Sql { name, sql } => format!("{} || ({sql})", literal(&format!("{name}:"))),
+            GroupKind::Parent {
+                name,
+                parent,
+                foreign_key,
+                column,
+            } => format!(
+                "{} || (SELECT p.{} FROM {} p WHERE p.\"id\" = new.{})",
+                literal(&format!("{name}:")),
+                identifier(column),
+                identifier(parent),
+                identifier(foreign_key)
+            ),
         })
         .collect();
 
@@ -167,6 +210,77 @@ BEGIN
 END
 "
     )
+}
+
+/// For each parent that the table's groups follow, a deferred trigger on the parent that logs the
+/// children again when a followed column changes, so a child moves with its parent.
+fn follow_sql(table: &SyncedTable) -> String {
+    table
+        .parents()
+        .iter()
+        .map(|parent| {
+            let follow = identifier(&follow_name(table, parent));
+            let qualified = identifier(parent.table);
+            let columns: Vec<String> = parent.columns.iter().map(|column| identifier(column)).collect();
+            let columns = columns.join(", ");
+            let body = follow_body(table, parent);
+
+            format!(
+                "CREATE OR REPLACE FUNCTION {follow}() RETURNS trigger LANGUAGE plpgsql AS $sync${body}$sync$;
+
+DROP TRIGGER IF EXISTS {follow} ON {qualified};
+CREATE CONSTRAINT TRIGGER {follow} AFTER UPDATE OF {columns} ON {qualified}
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {follow}();
+"
+            )
+        })
+        .collect()
+}
+
+/// Logs each child of the updated parent with its groups as computed now. `sync_log_update`
+/// compares them with the child's stored groups, so only a child whose groups moved logs.
+fn follow_body(table: &SyncedTable, parent: &Parent) -> String {
+    let name = literal(table.table);
+    let qualified = identifier(table.table);
+    let key = identifier(table.key);
+    let groups = identifier(&format!("{}_sync_groups", table.table));
+    let deleted = match table.deleted_at {
+        Some(column) => {
+            let column = identifier(column);
+            format!("c.{column} IS NOT NULL, c.{column} IS NOT NULL")
+        }
+        None => "false, false".to_owned(),
+    };
+    let unchanged: Vec<String> = parent
+        .columns
+        .iter()
+        .map(|column| {
+            let column = identifier(column);
+            format!("NEW.{column} IS NOT DISTINCT FROM OLD.{column}")
+        })
+        .collect();
+    let unchanged = unchanged.join(" AND ");
+    let foreign_key = identifier(parent.foreign_key);
+
+    format!(
+        "
+BEGIN
+	IF {unchanged} THEN
+		RETURN NULL;
+	END IF;
+
+	PERFORM sync_log_update({name}, c.{key}::text, {deleted}, {groups}(c), {groups}(c), '{{}}')
+	FROM {qualified} c WHERE c.{foreign_key} = NEW.\"id\";
+
+	RETURN NULL;
+END
+"
+    )
+}
+
+/// The follow function and its trigger on the parent share one name.
+fn follow_name(table: &SyncedTable, parent: &Parent) -> String {
+    format!("{}_sync_follow_{}", table.table, parent.foreign_key)
 }
 
 pub(crate) fn identifier(name: &str) -> String {

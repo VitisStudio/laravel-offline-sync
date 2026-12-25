@@ -32,7 +32,7 @@ pub async fn make_sync_fields(
         return Ok(1);
     };
 
-    let columns = columns(table).await?;
+    let columns = columns_of(table, table.table).await?;
     let key_type = columns
         .iter()
         .find(|(name, _)| name == table.key)
@@ -49,10 +49,12 @@ pub async fn make_sync_fields(
         return Ok(1);
     }
 
-    let missing: Vec<&str> = table
+    let mut missing: Vec<&str> = table
         .columns()
         .filter(|column| !columns.iter().any(|(name, _)| name == column))
         .collect();
+    let mut seen = std::collections::HashSet::new();
+    missing.retain(|column| seen.insert(*column));
 
     if !missing.is_empty() {
         console.error(format!(
@@ -62,6 +64,25 @@ pub async fn make_sync_fields(
         ));
 
         return Ok(1);
+    }
+
+    for parent in table.parents() {
+        let parent_columns = columns_of(table, parent.table).await?;
+        let missing: Vec<&str> = std::iter::once("id")
+            .chain(parent.columns.iter().copied())
+            .filter(|column| !parent_columns.iter().any(|(name, _)| name == column))
+            .collect();
+
+        if !missing.is_empty() {
+            console.error(format!(
+                "{} has no column {}, which a group of {} follows.",
+                parent.table,
+                missing.join(", "),
+                table.table
+            ));
+
+            return Ok(1);
+        }
     }
 
     let add_deleted_at = table
@@ -118,13 +139,12 @@ pub async fn check(models: Inject<SyncModels>, console: &mut Console) -> laravel
     Ok(u8::from(failed))
 }
 
-/// Each column of the table and its Postgres type.
-async fn columns(table: &SyncedTable) -> laravel::Result<Vec<(String, String)>> {
+/// Each column of the table `name`, on the synced table's connection, and its Postgres type.
+async fn columns_of(table: &SyncedTable, name: &str) -> laravel::Result<Vec<(String, String)>> {
     let connection = match table.connection {
         Some(name) => db::connection(name)?,
         None => db::default_connection()?,
     };
-    let name = table.table;
 
     db::query!(
         connection,

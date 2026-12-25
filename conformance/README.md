@@ -23,7 +23,7 @@ php vendor/bin/testbench migrate:fresh
 PHP_CLI_SERVER_WORKERS=4 php vendor/bin/testbench serve --port=8000 --no-reload
 ```
 
-A server that does not have a feature yet lists it in `SYNC_WITHOUT`, comma separated, and the scenarios that need it are skipped. The Rust test build lacks three for now: `parent-groups`, children that move with their parent, `integer-keys`, a synced table with integer keys and the devices that mint them, and `kept-blocks`, a device that registers again and still owns the ids of its earlier blocks.
+A server that does not have a feature yet lists it in `SYNC_WITHOUT`, comma separated, and the scenarios that need it are skipped. The Rust test build lacks two for now: `integer-keys`, a synced table with integer keys and the devices that mint them, and `kept-blocks`, a device that registers again and still owns the ids of its earlier blocks.
 
 `SYNC_BASE_URL` may hold a path, such as `http://127.0.0.1:8000/api`. The suite then calls `http://127.0.0.1:8000/api/sync/pull`.
 

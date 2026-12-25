@@ -75,7 +75,8 @@ impl Synced for PilePhoto {
     const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(PilePhoto::removed_at);
 }
 
-/// A check of a pile, which has no deleted_at, so a delete removes its row for good.
+/// A check of a pile, as the PHP package's tests/Fixtures/PileCheck.php: no deleted_at, so a
+/// delete removes its row for good, and groups that follow its pile.
 #[model]
 pub struct PileCheck {
     pub id: String,
@@ -84,11 +85,14 @@ pub struct PileCheck {
 }
 
 impl Synced for PileCheck {
-    const FIELDS: &[SyncField<Self>] = &[SyncField::new(
-        PileCheck::result,
-        FieldPolicy::LastWriterWins,
-    )];
-    const GROUPS: &[SyncGroup<Self>] = &[SyncGroup::column("pile", PileCheck::pile_id)];
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(PileCheck::pile_id, FieldPolicy::LastWriterWins),
+        SyncField::new(PileCheck::result, FieldPolicy::LastWriterWins),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::parent("company", PileCheck::pile_id, Pile::company_id),
+        SyncGroup::parent("project", PileCheck::pile_id, Pile::project_id),
+    ];
 }
 
 /// A photo that a client loads by its pile, and that reaches its groups through the pile, as the
