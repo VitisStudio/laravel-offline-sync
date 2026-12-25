@@ -141,6 +141,26 @@ it('answers a resend of an applied create with its stored outcome after the devi
         ->and(CrewJob::count())->toBe(1);
 });
 
+it('applies a create minted from the device\'s earlier block after it registered again, for that device only', function () {
+    $alice = crewUser(token: 'token-2');
+    $first = OfflineSync::registerDevice($alice, 'phone-1', 'token-1')->block()->first;
+    $id = (string) ($first + 7);
+    OfflineSync::registerDevice($alice, 'phone-1', 'token-2');
+    OfflineSync::registerDevice($alice, 'phone-2');
+    OfflineSync::registerDevice($bob = crewUser('bob'), 'phone-1');
+
+    pushJobs($alice->withToken('token-1'), [createJob($id)])->assertForbidden();
+
+    expect(jobResult(pushJobs($alice->withToken(null), [createJob($first + 8)], 'phone-2'))['reason'])->toBe('validation')
+        ->and(jobResult(pushJobs($bob, [createJob($first + 9)]))['reason'])->toBe('validation');
+
+    $applied = jobResult(pushJobs($alice->withToken('token-2'), [createJob($id)]));
+
+    expect($applied['message'] ?? null)->toBeNull()
+        ->and(array_column($applied['fields'], 'outcome'))->toBe(['applied', 'applied'])
+        ->and(CrewJob::find($id)->name)->toBe('Dig');
+});
+
 it('refuses a create outside the pushing device\'s block as validation', function (Closure $id) {
     $alice = crewUser();
     OfflineSync::registerDevice($alice, 'phone-1');
