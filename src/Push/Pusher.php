@@ -257,7 +257,7 @@ final class Pusher
      */
     private function update(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModel $model, ?Model $row, bool $gone, array $versions): ChangeDraft
     {
-        if ($gone || ($row !== null && self::trashed($row))) {
+        if ($gone || ($row !== null && self::deletedOnServer($row))) {
             return $draft->refuse(RejectionReason::DeletedOnServer);
         }
 
@@ -517,6 +517,12 @@ final class Pusher
     private static function trashed(Model $row): bool
     {
         return method_exists($row, 'trashed') && $row->trashed();
+    }
+
+    /** Whether an edit of the row gets deleted_on_server. A model that keeps its soft-deleted rows as rows takes edits of them. */
+    private static function deletedOnServer(Model $row): bool
+    {
+        return SyncedTable::of($row)->deletedAt !== null && self::trashed($row);
     }
 
     /** @return array<string, mixed> */

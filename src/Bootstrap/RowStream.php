@@ -65,7 +65,7 @@ final class RowStream
         $table = SyncedTable::of(new $model->class);
         $driver = OfflineSync::driver();
         [$overlap, $bindings] = $driver->rowGroupsOverlap($table, $groups);
-        $query = $model->class::query()->whereRaw($overlap, $bindings);
+        $query = VisibleRecords::query($model->class)->whereRaw($overlap, $bindings);
         $query = $this->pipes->scope($user, $model, $narrow === null ? $query : $narrow($query));
 
         if ($query->getQuery()->columns === null) {

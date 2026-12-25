@@ -54,7 +54,7 @@ php artisan make:sync-fields Pile
 php artisan migrate
 ```
 
-`SoftDeletes` is optional. With it, a delete sets `deleted_at`, and the migration adds that column when the table lacks it. Without it, a delete removes the row, and a client's later edit of the row still gets `deleted_on_server`. The migration installs the table's sync trigger, which `protocol/protocol.md` describes under "Triggers write the log at commit". Run `make:sync-fields` again whenever `$sync` or `$syncGroups` changes. It writes a migration only when the trigger is missing or stale, and that migration's `down()` restores the trigger it replaced. The pull and `sync:check` refuse a configured model whose trigger is not current.
+`SoftDeletes` is optional. With it, a delete sets `deleted_at`, and the migration adds that column when the table lacks it. Without it, a delete removes the row, and a client's later edit of the row still gets `deleted_on_server`. A model that also lists its deleted-at column in `$sync` keeps its soft-deleted rows as rows. The column syncs as a field: a pull, a bootstrap and a load send a trashed row with its `deleted_at`, a client can edit the row, and a delete reaches devices as an update of that field. A pushed `delete` sets the column. The package never answers `deleted_on_server` for such a row, so the model's push pipes refuse the edits a trashed row must not take. Its table needs the column already, as for any synced field. The migration installs the table's sync trigger, which `protocol/protocol.md` describes under "Triggers write the log at commit". Run `make:sync-fields` again whenever `$sync` or `$syncGroups` changes. It writes a migration only when the trigger is missing or stale, and that migration's `down()` restores the trigger it replaced. The pull and `sync:check` refuse a configured model whose trigger is not current.
 
 ## Loading
 
@@ -68,7 +68,7 @@ class PilePhoto extends Model
 - `GET /sync/bootstrap` streams the rows of every `Instant` model in the user's groups, or in the `groups` the request names, one JSON object per line, and ends with the cursor and the user's groups.
 - `POST /sync/load` streams the rows of a `Lazy` model in full, or of a `Lazy`, `Partial` or `OnRequest` model by one of its declared `keys`.
 
-Both run the pull pipes and hold no soft-deleted rows. They read the keys of the requested groups' records from `sync_record_groups`, which the triggers keep current, then the rows in chunks of 1,000 keys, so their time follows the rows they send and not the size of the table. Memory holds the keys, about 100 bytes each, and one chunk of rows. Installing a table's trigger fills in the groups of the rows already there.
+Both run the pull pipes and hold no soft-deleted rows, but for those of a model that lists its deleted-at column in `$sync`. They read the keys of the requested groups' records from `sync_record_groups`, which the triggers keep current, then the rows in chunks of 1,000 keys, so their time follows the rows they send and not the size of the table. Memory holds the keys, about 100 bytes each, and one chunk of rows. Installing a table's trigger fills in the groups of the rows already there.
 
 ## Nudges
 

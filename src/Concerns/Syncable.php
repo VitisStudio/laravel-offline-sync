@@ -15,6 +15,8 @@ use VitisStudio\OfflineSync\Facades\OfflineSync;
  * A group written `'job' => ['days', 'day_id', 'job_id']` reads `job_id` from the `days` row
  * whose `id` is `day_id`, and the row moves with its parent when that column changes.
  * A model that also uses SoftDeletes syncs its soft deletes, and any other model its hard deletes.
+ * A model that lists its deleted-at column in `$sync` syncs that column as a field instead, so
+ * its soft-deleted rows stay rows on every device.
  */
 trait Syncable
 {

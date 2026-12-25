@@ -3,7 +3,10 @@
 namespace VitisStudio\OfflineSync\Pull;
 
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
+use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Pipes\Pull\PullPipes;
 
 /**
@@ -40,7 +43,7 @@ final class VisibleRecords
         // PHP turns a numeric string key such as "42" into the integer 42, so every id read back
         // from a key is cast to a string again before it reaches a query or the wire.
         foreach (array_chunk(array_map('strval', array_keys($recordGroups)), self::CHUNK) as $chunk) {
-            foreach ($this->pipes->scope($user, $model, $model->class::query()->whereKey($chunk))->get() as $row) {
+            foreach ($this->pipes->scope($user, $model, self::query($model->class)->whereKey($chunk))->get() as $row) {
                 $visible[(string) $row->getKey()] = $row;
             }
         }
@@ -58,6 +61,19 @@ final class VisibleRecords
         }
 
         return ['upserted' => $upserted, 'deleted' => $deleted];
+    }
+
+    /**
+     * The model's rows that devices hold: all of them, but for the soft-deleted rows of a model
+     * whose soft delete is the protocol's delete.
+     *
+     * @param  class-string<Model>  $class
+     */
+    public static function query(string $class): Builder
+    {
+        $query = $class::query();
+
+        return SyncedTable::of(new $class)->deletedAt === null ? $query->withoutGlobalScope(SoftDeletingScope::class) : $query;
     }
 
     /**

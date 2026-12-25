@@ -12,7 +12,7 @@ use VitisStudio\OfflineSync\Concerns\Syncable;
 final readonly class SyncedTable
 {
     /**
-     * @param  ?string  $deletedAt  the soft delete column, null for a model that deletes rows for good
+     * @param  ?string  $deletedAt  the soft delete column, null for a model that deletes rows for good or syncs the column as a field
      * @param  list<string>  $fields
      * @param  array<int|string, string|array{string, string, string}>  $groups  the model's `$syncGroups`, as declared
      */
@@ -37,6 +37,11 @@ final readonly class SyncedTable
         }
 
         $deletedAt = in_array(SoftDeletes::class, class_uses_recursive($model)) ? $model->getDeletedAtColumn() : null;
+
+        // A model that lists its deleted-at column in `$sync` syncs it as a field, so its soft-deleted rows stay rows.
+        if ($deletedAt !== null && array_key_exists($deletedAt, $model->syncFields())) {
+            $deletedAt = null;
+        }
 
         return new self($model->getTable(), $model->getKeyName(), $deletedAt, array_keys($model->syncFields()), $groups);
     }
