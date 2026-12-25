@@ -85,3 +85,22 @@ it('applies a pushed create with a minted id, and the next office id stays below
         ->and(officeJob()->id)->toBe(1)
         ->and($this->actingAs($alice)->getJson('/sync/pull?cursor=0&schema=1')->json('changes.crew_jobs.upserted.*.id'))->toBe([$id, '1']);
 });
+
+it('applies a create minted from the device\'s earlier block after it registered again', function () {
+    $alice = User::create(['key' => 'alice', 'groups' => ['company:1'], 'api_token' => 'alice']);
+    $first = OfflineSync::registerDevice($alice, 'phone-1')->block()->first;
+    OfflineSync::registerDevice($alice, 'phone-1');
+    OfflineSync::registerDevice($alice, 'phone-2');
+    $id = (string) ($first + 7);
+    $create = fn (string $device, string $id) => $this->actingAs($alice)->postJson('/sync/push?schema=1', ['cursor' => 0, 'device' => $device, 'commands' => [], 'changes' => [
+        ['table' => 'crew_jobs', 'id' => $id, 'op' => 'create', 'fields' => ['company_id' => ['value' => 1], 'name' => ['value' => 'Dig']]],
+    ]])->assertOk();
+
+    expect($create('phone-2', (string) ($first + 8))->json('changes.0.reason'))->toBe('validation');
+
+    $applied = $create('phone-1', $id);
+
+    expect($applied->json('changes.0.message'))->toBeNull()
+        ->and($applied->json('changes.0.fields.name.outcome'))->toBe('applied')
+        ->and(CrewJob::find($id)->name)->toBe('Dig');
+});
