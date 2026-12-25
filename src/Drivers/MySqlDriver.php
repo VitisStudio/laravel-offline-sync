@@ -53,11 +53,24 @@ final readonly class MySqlDriver implements SyncDriver
     public function triggerSql(SyncedTable $table): string
     {
         $qualified = self::identifier($table->table);
-        $statements = ["LOCK TABLES {$qualified} WRITE, sync_record_groups WRITE"];
+        $statements = [];
+
+        foreach ($this->followProcedures($table) as $name => $procedure) {
+            $statements[] = 'DROP PROCEDURE IF EXISTS '.self::identifier($name);
+            $statements[] = 'CREATE PROCEDURE '.self::identifier($name).$procedure;
+        }
+
+        $parents = array_map(fn (array $parent) => self::identifier($parent['table']).' WRITE', array_values($table->parents()));
+        $statements[] = 'LOCK TABLES '.implode(', ', array_unique(["{$qualified} WRITE", 'sync_record_groups WRITE', ...$parents]));
 
         foreach ($this->triggers($table) as $name => [$event, $body]) {
             $statements[] = 'DROP TRIGGER IF EXISTS '.self::identifier($name);
             $statements[] = 'CREATE TRIGGER '.self::identifier($name)." AFTER {$event} ON {$qualified} FOR EACH ROW {$body}";
+        }
+
+        foreach ($this->followTriggers($table) as $name => [$timing, $event, $parent, $body]) {
+            $statements[] = 'DROP TRIGGER IF EXISTS '.self::identifier($name);
+            $statements[] = 'CREATE TRIGGER '.self::identifier($name)." {$timing} {$event} ON ".self::identifier($parent)." FOR EACH ROW {$body}";
         }
 
         // Rows written before the trigger, or under another groups declaration, get their groups
@@ -73,7 +86,10 @@ final readonly class MySqlDriver implements SyncDriver
 
     public function dropTriggerSql(SyncedTable $table): string
     {
-        return implode("\n", array_map(fn (string $name) => 'DROP TRIGGER IF EXISTS '.self::identifier($name).';', array_keys($this->triggers($table))));
+        return implode("\n", [
+            ...array_map(fn (string $name) => 'DROP TRIGGER IF EXISTS '.self::identifier($name).';', [...array_keys($this->triggers($table)), ...array_keys($this->followTriggers($table))]),
+            ...array_map(fn (string $name) => 'DROP PROCEDURE IF EXISTS '.self::identifier($name).';', array_keys($this->followProcedures($table))),
+        ]);
     }
 
     public function installedTriggerSql(SyncedTable $table): ?string
@@ -97,6 +113,25 @@ final readonly class MySqlDriver implements SyncDriver
 
         $statements[] = 'UNLOCK TABLES';
 
+        // The follow triggers and their procedures, as they stand, so a down() restores them too.
+        foreach ($this->followTriggers($table) as $name => [, , $parent]) {
+            $statements[] = 'DROP TRIGGER IF EXISTS '.self::identifier($name);
+            $trigger = $this->installedTrigger($parent, $name);
+
+            if ($trigger !== null) {
+                $statements[] = 'CREATE TRIGGER '.self::identifier($name)." {$trigger->ACTION_TIMING} {$trigger->EVENT_MANIPULATION} ON ".self::identifier($parent)." FOR EACH ROW {$trigger->ACTION_STATEMENT}";
+            }
+        }
+
+        foreach (array_keys($this->followProcedures($table)) as $name) {
+            $statements[] = 'DROP PROCEDURE IF EXISTS '.self::identifier($name);
+            $routine = $this->installedProcedure($name);
+
+            if ($routine !== null) {
+                $statements[] = 'CREATE PROCEDURE '.self::identifier($name).$routine;
+            }
+        }
+
         return implode(";\n", $statements).';';
     }
 
@@ -112,6 +147,20 @@ final readonly class MySqlDriver implements SyncDriver
             $trigger = $installed[$name] ?? null;
 
             if ($trigger === null || $trigger->EVENT_MANIPULATION !== $event || $trigger->ACTION_TIMING !== 'AFTER' || $trigger->ACTION_STATEMENT !== $body) {
+                return TriggerState::Stale;
+            }
+        }
+
+        foreach ($this->followTriggers($table) as $name => [$timing, $event, $parent, $body]) {
+            $trigger = $this->installedTrigger($parent, $name);
+
+            if ($trigger === null || $trigger->EVENT_MANIPULATION !== $event || $trigger->ACTION_TIMING !== $timing || $trigger->ACTION_STATEMENT !== $body) {
+                return TriggerState::Stale;
+            }
+        }
+
+        foreach ($this->followProcedures($table) as $name => $procedure) {
+            if ($this->installedProcedure($name) !== $procedure) {
                 return TriggerState::Stale;
             }
         }
@@ -297,12 +346,141 @@ final readonly class MySqlDriver implements SyncDriver
         foreach ($table->groups as $name => $value) {
             $groups[] = match (true) {
                 is_int($name) => self::literal($value),
+                is_array($value) => 'CONCAT('.self::literal("{$name}:").', (SELECT p.'.self::identifier($value[2]).' FROM '.self::identifier($value[0]).' p WHERE p.`id` = '.$row.self::identifier($value[1]).'))',
                 SyncedTable::isColumn($value) => 'CONCAT('.self::literal("{$name}:").', '.$row.self::identifier($value).')',
                 default => 'CONCAT('.self::literal("{$name}:").', ('.preg_replace('/\bnew\./i', $row, $value).'))',
             };
         }
 
         return $groups;
+    }
+
+    /**
+     * For each parent that the table's groups follow, a procedure that logs the parent's children
+     * again: after an update, each child whose groups moved, and before a delete that cascades to
+     * them, each child as deleted, because MySQL fires no trigger for a cascaded write.
+     *
+     * @return array<string, string> the parameters and body of each procedure, by name
+     */
+    private function followProcedures(SyncedTable $table): array
+    {
+        $procedures = [];
+        $name = self::literal($table->table);
+        $deleted = $table->deletedAt === null ? 'false' : 'c.'.self::identifier($table->deletedAt).' IS NOT NULL';
+
+        foreach (array_keys($table->parents()) as $foreignKey) {
+            $parentId = $this->asColumn($table->table, $foreignKey, 'p_parent_id');
+            $procedures[$this->followName($table, $foreignKey)] = <<<SQL
+                (IN p_parent_id varchar(255), IN p_op varchar(6))
+                body: BEGIN
+                	DECLARE v_done boolean DEFAULT false;
+                	DECLARE v_id varchar(255);
+                	DECLARE v_groups json;
+                	DECLARE v_deleted boolean;
+                	DECLARE v_children CURSOR FOR
+                		SELECT c.{$this->identifier($table->key)}, {$this->groups($table, 'c.')}, {$deleted}
+                		FROM {$this->identifier($table->table)} c WHERE c.{$this->identifier($foreignKey)} = {$parentId};
+                	DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = true;
+
+                	IF p_op IS NULL THEN
+                		LEAVE body;
+                	END IF;
+
+                	OPEN v_children;
+
+                	children: LOOP
+                		FETCH v_children INTO v_id, v_groups, v_deleted;
+
+                		IF v_done THEN
+                			LEAVE children;
+                		END IF;
+
+                		IF p_op = 'delete' THEN
+                			CALL sync_log_change({$name}, v_id, 'delete', v_groups, JSON_ARRAY());
+                		ELSE
+                			CALL sync_log_update({$name}, v_id, v_deleted, v_deleted, v_groups, v_groups, JSON_ARRAY());
+                		END IF;
+                	END LOOP;
+
+                	CLOSE v_children;
+                END
+                SQL;
+        }
+
+        return $procedures;
+    }
+
+    /**
+     * The triggers on each parent that call its follow procedure, by name: after an update of a
+     * followed column, and before a delete when the foreign key cascades it to the children.
+     *
+     * @return array<string, array{string, string, string, string}> timing, event, parent table and body
+     */
+    private function followTriggers(SyncedTable $table): array
+    {
+        $triggers = [];
+
+        foreach ($table->parents() as $foreignKey => $parent) {
+            $procedure = self::identifier($this->followName($table, $foreignKey));
+            $unchanged = implode(' AND ', array_map(fn (string $column) => 'CAST(NEW.'.self::identifier($column).' AS binary) <=> CAST(OLD.'.self::identifier($column).' AS binary)', $parent['columns']));
+            $triggers[$this->followName($table, $foreignKey)] = ['AFTER', 'UPDATE', $parent['table'], "CALL {$procedure}(NEW.`id`, IF({$unchanged}, NULL, 'update'))"];
+
+            if ($this->cascades($table->table, $foreignKey)) {
+                $triggers[$this->followName($table, $foreignKey).'_delete'] = ['BEFORE', 'DELETE', $parent['table'], "CALL {$procedure}(OLD.`id`, 'delete')"];
+            }
+        }
+
+        return $triggers;
+    }
+
+    /** Whether a foreign key on the column deletes the table's rows with their parent. */
+    private function cascades(string $table, string $column): bool
+    {
+        return $this->db->table('information_schema.KEY_COLUMN_USAGE as k')
+            ->join('information_schema.REFERENTIAL_CONSTRAINTS as r', fn ($join) => $join->on('r.CONSTRAINT_SCHEMA', '=', 'k.CONSTRAINT_SCHEMA')->on('r.CONSTRAINT_NAME', '=', 'k.CONSTRAINT_NAME'))
+            ->whereRaw('k.TABLE_SCHEMA = DATABASE()')->where('k.TABLE_NAME', $table)->where('k.COLUMN_NAME', $column)
+            ->where('r.DELETE_RULE', 'CASCADE')->exists();
+    }
+
+    /**
+     * A procedure parameter compared as the column is: a parameter takes the database's default
+     * collation, and MySQL refuses to compare two implicit collations that differ.
+     */
+    private function asColumn(string $table, string $column, string $parameter): string
+    {
+        $type = $this->db->selectOne(
+            'SELECT CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+            [$table, $column],
+        );
+
+        return $type?->collation === null ? $parameter : "CONVERT({$parameter} USING {$type->charset}) COLLATE {$type->collation}";
+    }
+
+    /** The follow procedures and their triggers on the parent share one name. */
+    private function followName(SyncedTable $table, string $foreignKey): string
+    {
+        return "{$table->table}_sync_follow_{$foreignKey}";
+    }
+
+    /** @return object{EVENT_MANIPULATION: string, ACTION_TIMING: string, ACTION_STATEMENT: string}|null */
+    private function installedTrigger(string $table, string $name): ?object
+    {
+        return $this->db->selectOne(
+            'SELECT EVENT_MANIPULATION, ACTION_TIMING, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = ? AND TRIGGER_NAME = ?',
+            [$table, $name],
+        );
+    }
+
+    /** The parameters and body of an installed procedure, as followProcedures() writes them, or null. */
+    private function installedProcedure(string $name): ?string
+    {
+        $routine = $this->db->selectOne(
+            "SELECT ROUTINE_DEFINITION AS body, (SELECT group_concat(concat(PARAMETER_MODE, ' ', PARAMETER_NAME, ' ', DTD_IDENTIFIER) ORDER BY ORDINAL_POSITION SEPARATOR ', ') FROM information_schema.PARAMETERS p WHERE p.SPECIFIC_SCHEMA = r.ROUTINE_SCHEMA AND p.SPECIFIC_NAME = r.ROUTINE_NAME) AS parameters FROM information_schema.ROUTINES r WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE = 'PROCEDURE' AND ROUTINE_NAME = ?",
+            [$name],
+        );
+
+        // MySQL keeps the statement separator that followed the body in a multi-statement batch.
+        return $routine === null ? null : "({$routine->parameters})\n".rtrim($routine->body, ';');
     }
 
     /** @return array<string, object{EVENT_MANIPULATION: string, ACTION_TIMING: string, ACTION_STATEMENT: string}> */

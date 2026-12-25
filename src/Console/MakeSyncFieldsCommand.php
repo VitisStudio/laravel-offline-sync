@@ -53,13 +53,23 @@ class MakeSyncFieldsCommand extends Command
             return self::FAILURE;
         }
 
-        $columns = [...$synced->fields, ...array_filter($synced->groups, fn ($value, $name) => is_string($name) && SyncedTable::isColumn($value), ARRAY_FILTER_USE_BOTH)];
-        $missing = array_values(array_filter($columns, fn (string $column) => ! Schema::hasColumn($table, $column)));
+        $columns = [...$synced->fields, ...array_filter($synced->groups, fn ($value, $name) => is_string($name) && SyncedTable::isColumn($value), ARRAY_FILTER_USE_BOTH), ...array_keys($synced->parents())];
+        $missing = array_values(array_unique(array_filter($columns, fn (string $column) => ! Schema::hasColumn($table, $column))));
 
         if ($missing !== []) {
             $this->components->error("{$table} has no column ".implode(', ', $missing).', which the model syncs.');
 
             return self::FAILURE;
+        }
+
+        foreach ($synced->parents() as $parent) {
+            $missing = array_values(array_filter(['id', ...$parent['columns']], fn (string $column) => ! Schema::hasColumn($parent['table'], $column)));
+
+            if ($missing !== []) {
+                $this->components->error("{$parent['table']} has no column ".implode(', ', $missing).", which a group of {$table} follows.");
+
+                return self::FAILURE;
+            }
         }
 
         $driver = OfflineSync::driver($model->getConnectionName());

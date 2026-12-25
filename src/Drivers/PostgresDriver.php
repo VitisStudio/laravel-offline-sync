@@ -37,6 +37,7 @@ final readonly class PostgresDriver implements SyncDriver
         return <<<'SQL'
             DROP FUNCTION IF EXISTS sync_log_update(text, text, boolean, boolean, text[], text[], text[]);
             DROP FUNCTION IF EXISTS sync_log_change(text, text, text, text[], text[]);
+            DROP FUNCTION IF EXISTS sync_groups_compact(text[]);
             DROP FUNCTION IF EXISTS sync_refuse_truncate();
             DROP TABLE IF EXISTS sync_record_groups, sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
             DROP FUNCTION IF EXISTS sync_commands_sync_log();
@@ -56,7 +57,7 @@ final readonly class PostgresDriver implements SyncDriver
         $key = self::identifier($table->key);
         $qualified = self::identifier($table->table);
 
-        return $this->logTriggerSql($table)."\n".<<<SQL
+        return $this->logTriggerSql($table)."\n".$this->followSql($table).<<<SQL
             DELETE FROM sync_record_groups WHERE table_name = {$name};
             INSERT INTO sync_record_groups (table_name, record_id, groups)
             SELECT {$name}, t.{$key}::text, array_remove({$groups}(t), NULL) FROM {$qualified} t;
@@ -87,8 +88,15 @@ final readonly class PostgresDriver implements SyncDriver
     {
         [$groups, $log, $trigger, $truncate] = $this->names($table);
         $qualified = self::identifier($table->table);
+        $follows = '';
 
-        return <<<SQL
+        foreach ($table->parents() as $foreignKey => $parent) {
+            $follow = $this->followName($table, $foreignKey);
+            $follows .= 'DROP TRIGGER IF EXISTS '.self::identifier($follow).' ON '.self::identifier($parent['table']).";\n";
+            $follows .= 'DROP FUNCTION IF EXISTS '.self::identifier($follow)."();\n";
+        }
+
+        return $follows.<<<SQL
             DROP TRIGGER IF EXISTS {$truncate} ON {$qualified};
             DROP TRIGGER IF EXISTS {$trigger} ON {$qualified};
             DROP FUNCTION IF EXISTS {$log}();
@@ -112,7 +120,20 @@ final readonly class PostgresDriver implements SyncDriver
                 (SELECT string_agg(pg_get_triggerdef(oid), E';\n' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = to_regclass(?) AND tgname IN (?, ?)) AS triggers
             SQL, ["{$groups}({$qualified})", "{$log}()", $qualified, $table->table.'_sync', $table->table.'_sync_truncate']);
 
-        return "{$definitions->groups};\n{$definitions->log};\nDROP TRIGGER IF EXISTS {$trigger} ON {$qualified};\nDROP TRIGGER IF EXISTS {$truncate} ON {$qualified};\n{$definitions->triggers};";
+        $sql = "{$definitions->groups};\n{$definitions->log};\nDROP TRIGGER IF EXISTS {$trigger} ON {$qualified};\nDROP TRIGGER IF EXISTS {$truncate} ON {$qualified};\n{$definitions->triggers};";
+
+        foreach ($table->parents() as $foreignKey => $parent) {
+            $follow = $this->followName($table, $foreignKey);
+            $installed = $this->db->selectOne(
+                'SELECT pg_get_functiondef(to_regprocedure(?)) AS function, (SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = to_regclass(?) AND tgname = ?) AS trigger',
+                [self::identifier($follow).'()', self::identifier($parent['table']), $follow],
+            );
+            $sql .= "\nDROP TRIGGER IF EXISTS ".self::identifier($follow).' ON '.self::identifier($parent['table']).';';
+            $sql .= $installed->function === null ? "\nDROP FUNCTION IF EXISTS ".self::identifier($follow).'();' : "\n{$installed->function};";
+            $sql .= $installed->trigger === null ? '' : "\n{$installed->trigger};";
+        }
+
+        return $sql;
     }
 
     public function triggerState(SyncedTable $table): TriggerState
@@ -129,9 +150,27 @@ final readonly class PostgresDriver implements SyncDriver
 
         return match (true) {
             $installed->triggers === 0 => TriggerState::Missing,
-            $installed->triggers === 2 && $installed->groups === $this->groupsBody($table) && $installed->log === $this->logBody($table) => TriggerState::Current,
+            $installed->triggers === 2 && $installed->groups === $this->groupsBody($table) && $installed->log === $this->logBody($table) && $this->followsCurrent($table) => TriggerState::Current,
             default => TriggerState::Stale,
         };
+    }
+
+    /** Whether each parent that the table's groups follow has the current follow trigger. */
+    private function followsCurrent(SyncedTable $table): bool
+    {
+        foreach ($table->parents() as $foreignKey => $parent) {
+            $follow = $this->followName($table, $foreignKey);
+            $installed = $this->db->selectOne(
+                'SELECT (SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure(?)) AS function, (SELECT count(*) FROM pg_trigger WHERE tgrelid = to_regclass(?) AND tgname = ?) AS triggers',
+                [self::identifier($follow).'()', self::identifier($parent['table']), $follow],
+            );
+
+            if ($installed->triggers !== 1 || $installed->function !== $this->followBody($table, $foreignKey, $parent['columns'])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function rowGroups(SyncedTable $table, int|string $id): array
@@ -257,6 +296,7 @@ final readonly class PostgresDriver implements SyncDriver
         foreach ($table->groups as $name => $value) {
             $groups[] = match (true) {
                 is_int($name) => self::literal($value),
+                is_array($value) => self::literal("{$name}:").' || (SELECT p.'.self::identifier($value[2]).' FROM '.self::identifier($value[0]).' p WHERE p."id" = new.'.self::identifier($value[1]).')',
                 SyncedTable::isColumn($value) => self::literal("{$name}:").' || new.'.self::identifier($value),
                 default => self::literal("{$name}:")." || ({$value})",
             };
@@ -294,6 +334,70 @@ final readonly class PostgresDriver implements SyncDriver
             END
 
             SQL;
+    }
+
+    /**
+     * For each parent that the table's groups follow, a deferred trigger on the parent that logs
+     * the children again when a followed column changes, so a child moves with its parent.
+     */
+    private function followSql(SyncedTable $table): string
+    {
+        $sql = '';
+
+        foreach ($table->parents() as $foreignKey => $parent) {
+            $follow = self::identifier($this->followName($table, $foreignKey));
+            $qualified = self::identifier($parent['table']);
+            $columns = implode(', ', array_map(self::identifier(...), $parent['columns']));
+
+            $sql .= <<<SQL
+                CREATE OR REPLACE FUNCTION {$follow}() RETURNS trigger LANGUAGE plpgsql AS \$sync\${$this->followBody($table, $foreignKey, $parent['columns'])}\$sync\$;
+
+                DROP TRIGGER IF EXISTS {$follow} ON {$qualified};
+                CREATE CONSTRAINT TRIGGER {$follow} AFTER UPDATE OF {$columns} ON {$qualified}
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {$follow}();
+
+                SQL;
+        }
+
+        return $sql;
+    }
+
+    /**
+     * Logs each child of the updated parent with its groups as computed now. sync_log_update
+     * compares them with the child's stored groups, so only a child whose groups moved logs.
+     *
+     * @param  list<string>  $columns
+     */
+    private function followBody(SyncedTable $table, string $foreignKey, array $columns): string
+    {
+        $name = self::literal($table->table);
+        $qualified = self::identifier($table->table);
+        $key = self::identifier($table->key);
+        $groups = self::identifier($table->table.'_sync_groups');
+        $deleted = $table->deletedAt === null ? 'false, false' : 'c.'.self::identifier($table->deletedAt).' IS NOT NULL, c.'.self::identifier($table->deletedAt).' IS NOT NULL';
+        $unchanged = implode(' AND ', array_map(fn (string $column) => 'NEW.'.self::identifier($column).' IS NOT DISTINCT FROM OLD.'.self::identifier($column), $columns));
+        $fk = self::identifier($foreignKey);
+
+        return <<<SQL
+
+            BEGIN
+            	IF {$unchanged} THEN
+            		RETURN NULL;
+            	END IF;
+
+            	PERFORM sync_log_update({$name}, c.{$key}::text, {$deleted}, {$groups}(c), {$groups}(c), '{}')
+            	FROM {$qualified} c WHERE c.{$fk} = NEW."id";
+
+            	RETURN NULL;
+            END
+
+            SQL;
+    }
+
+    /** The follow function and its trigger on the parent share one name. */
+    private function followName(SyncedTable $table, string $foreignKey): string
+    {
+        return "{$table->table}_sync_follow_{$foreignKey}";
     }
 
     private static function identifier(string $name): string

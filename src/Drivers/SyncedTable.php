@@ -14,7 +14,7 @@ final readonly class SyncedTable
     /**
      * @param  ?string  $deletedAt  the soft delete column, null for a model that deletes rows for good
      * @param  list<string>  $fields
-     * @param  array<int|string, string>  $groups  the model's `$syncGroups`, as declared
+     * @param  array<int|string, string|array{string, string, string}>  $groups  the model's `$syncGroups`, as declared
      */
     public function __construct(
         public string $table,
@@ -32,8 +32,8 @@ final readonly class SyncedTable
 
         $groups = property_exists($model, 'syncGroups') ? (new ReflectionProperty($model, 'syncGroups'))->getValue($model) : null;
 
-        if (! is_array($groups) || $groups === [] || array_filter($groups, fn ($value) => ! is_string($value) || $value === '') !== []) {
-            throw new LogicException($model::class.' must declare protected array $syncGroups, mapping each group name to a column or a SQL expression over NEW.');
+        if (! is_array($groups) || $groups === [] || array_filter($groups, fn ($value, $name) => ! self::isGroup($value, $name), ARRAY_FILTER_USE_BOTH) !== []) {
+            throw new LogicException($model::class.' must declare protected array $syncGroups, mapping each group name to a column, a SQL expression over NEW, or [parent table, foreign key, parent column].');
         }
 
         $deletedAt = in_array(SoftDeletes::class, class_uses_recursive($model)) ? $model->getDeletedAtColumn() : null;
@@ -42,8 +42,40 @@ final readonly class SyncedTable
     }
 
     /** Whether a `$syncGroups` value names a column of the row rather than a SQL expression. */
-    public static function isColumn(string $value): bool
+    public static function isColumn(string|array $value): bool
     {
-        return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $value) === 1;
+        return is_string($value) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $value) === 1;
+    }
+
+    /**
+     * The parent rows that groups follow, by the foreign key that points at each, with the parent
+     * columns the groups read. A change to one of those columns logs the children again.
+     *
+     * @return array<string, array{table: string, columns: list<string>}>
+     */
+    public function parents(): array
+    {
+        $parents = [];
+
+        foreach ($this->groups as $value) {
+            if (is_array($value)) {
+                [$parent, $foreignKey, $column] = $value;
+                $parents[$foreignKey]['table'] = $parent;
+                $parents[$foreignKey]['columns'][] = $column;
+            }
+        }
+
+        return array_map(fn (array $parent) => ['table' => $parent['table'], 'columns' => array_values(array_unique($parent['columns']))], $parents);
+    }
+
+    /** A literal group, a column, a SQL expression, or a named group that follows a parent row. */
+    private static function isGroup(mixed $value, int|string $name): bool
+    {
+        if (is_array($value)) {
+            return is_string($name) && array_is_list($value) && count($value) === 3
+                && array_filter($value, fn ($part) => ! self::isColumn($part)) === [];
+        }
+
+        return is_string($value) && $value !== '';
     }
 }

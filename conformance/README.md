@@ -23,7 +23,7 @@ php vendor/bin/testbench migrate:fresh
 PHP_CLI_SERVER_WORKERS=4 php vendor/bin/testbench serve --port=8000 --no-reload
 ```
 
-A server that does not have a feature yet lists it in `SYNC_WITHOUT`, comma separated, and the scenarios that need it are skipped. The one such feature is `hard-deletes`, a synced table without `deleted_at`, which the Rust test build lacks for now.
+A server that does not have a feature yet lists it in `SYNC_WITHOUT`, comma separated, and the scenarios that need it are skipped. The Rust test build lacks two for now: `hard-deletes`, a synced table without `deleted_at`, and `parent-groups`, children that move with their parent.
 
 `SYNC_BASE_URL` may hold a path, such as `http://127.0.0.1:8000/api`. The suite then calls `http://127.0.0.1:8000/api/sync/pull`.
 
@@ -170,7 +170,7 @@ The `pile_checks` table holds the checks of a pile. It has no `deleted_at`.
 | `pile_id` | string | none, required | `last_writer_wins` |
 | `result` | string or null | null | `last_writer_wins` |
 
-- The groups of a check are the groups of its pile, as for a photo. A seed writes the pile before its checks.
+- The groups of a check are the groups of its pile, as for a photo. A seed writes the pile before its checks. When a pile moves to another project, its checks move with it, so a pull lists them in the new project and drops them from the old one.
 - The load strategy is `instant`.
 - The model has the same push pipe as `piles`.
 
