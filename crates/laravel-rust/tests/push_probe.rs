@@ -57,7 +57,7 @@ impl PushPipe<ProbePile> for AllowPush {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pushes_200_records_20_times_with_no_failure_under_1_s_at_p95_and_10_s_in_total() {
+async fn pushes_200_records_20_times_with_no_failure_under_1_s_at_p95_and_13_s_in_total() {
     let (app, _dir) = support::app_with("push_probe", |models| {
         models
             .add::<ProbePile>()
@@ -166,7 +166,10 @@ async fn pushes_200_records_20_times_with_no_failure_under_1_s_at_p95_and_10_s_i
 
         assert_eq!(failed, 0);
         assert!(p95 < 1000.0, "p95 {p95:.1} ms");
-        assert!(total < 10_000.0, "total {total:.0} ms");
+        // The test build is unoptimized, and each push makes 818 queries one after another, so the
+        // total follows the runner's CPU. Over 100 runs on shared CI runners of 7 CPU models it was
+        // 4.7 s to 10.5 s, 9.9 s at p95, and the slowest model ran 9.6 s to 10.5 s (issue #61).
+        assert!(total < 13_000.0, "total {total:.0} ms");
         assert_eq!(changes, 200 * 21);
         assert_eq!(mutations, 200 * 2 * 20);
 
