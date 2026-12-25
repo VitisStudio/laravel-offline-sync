@@ -127,6 +127,14 @@ php artisan sync:schema > storage/app/sync-schema.json
 
 It reads only the model classes and the config, so it runs without a database. It fails for a configured model that does not use `Syncable` or declares no `$syncGroups`.
 
+## Refused commands
+
+A refused command stays in `sync_commands` with its reason and message, and syncs back to its user's devices. `OfflineSync::refusedCommands()` is the query for an office inbox of that work: every refused command, newest refusal first, with its `id`, `user_id`, `device_id`, `seq`, `name`, `payload` as JSON text, `reason`, `message`, `created_at` and `updated_at`, the time it was refused. It is a query builder, so narrow and page it as the inbox needs:
+
+```php
+$refused = OfflineSync::refusedCommands()->where('name', 'pile.drive')->paginate(50);
+```
+
 ## Testing your app
 
 `VitisStudio\OfflineSync\Testing\InteractsWithSync` adds sync assertions to the app's own tests. They call the app's own `/sync` routes as the given user, through the guard of the first `auth:` middleware in `route.middleware`.
@@ -153,7 +161,7 @@ it('keeps companies apart', function () {
 });
 ```
 
-- `assertFailsClosed()` fails unless the group resolver resolves, at least one model is synced, and every synced model declares its groups, has a current sync trigger, and has a push pipe, its own or a global one.
+- `assertFailsClosed()` fails unless the group resolver resolves, at least one model is synced, and every synced model declares its groups, has a current sync trigger, and has a push pipe, its own or a global one. A `#[CommandOnly]` model may have no push pipe. Devices then change it only through commands, and every pushed write to it is refused.
 - `assertIsolated($userA, $userB)` pulls from cursor 0 as each user. It fails if either pulls a row outside their own groups, or if either sees no row the other cannot see. For one such row per table, it pushes an update as the other user and fails unless the push comes back `rejected` with `out_of_scope`. Seed at least one row that only each user's groups hold.
 - `syncPull($user, $cursor)` and `syncPush($user, $changes, $commands)` return the `TestResponse` of a pull or a push, for the app's own assertions.
 
