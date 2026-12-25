@@ -59,7 +59,7 @@ it('logs a parent move with 500 children within 200 ms at p95', function () {
     DB::table('pile_checks')->insert(array_map(fn (int $n) => ['id' => strtolower((string) Str::ulid()), 'pile_id' => $pile->id, 'result' => "check {$n}"], range(1, 500)));
     $times = [];
 
-    foreach (range(1, 20) as $run) {
+    foreach (range(1, 50) as $run) {
         $started = hrtime(true);
         $pile->update(['project_id' => 12 + $run]);
         $times[] = (hrtime(true) - $started) / 1e6;
@@ -67,8 +67,8 @@ it('logs a parent move with 500 children within 200 ms at p95', function () {
 
     sort($times);
     $p95 = $times[(int) ceil(0.95 * count($times)) - 1];
-    fwrite(STDOUT, sprintf("\n  parent move with 500 children on MySQL: p50 %.1f ms, p95 %.1f ms, max %.1f ms\n", $times[9], $p95, end($times)));
+    fwrite(STDOUT, sprintf("\n  parent move with 500 children on MySQL: p50 %.1f ms, p95 %.1f ms, max %.1f ms\n", $times[24], $p95, end($times)));
 
-    expect(DB::table('sync_changes')->where(['table_name' => 'pile_checks', 'op' => 'update'])->count())->toBe(20 * 500 * 2)
+    expect(DB::table('sync_changes')->where(['table_name' => 'pile_checks', 'op' => 'update'])->count())->toBe(50 * 500 * 2)
         ->and($p95)->toBeLessThan(200.0);
 });
