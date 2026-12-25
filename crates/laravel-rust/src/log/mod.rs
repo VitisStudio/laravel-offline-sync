@@ -39,7 +39,7 @@ use crate::push::model::PushModel;
 ///         SyncField::new(Pile::hours, FieldPolicy::Reject),
 ///     ];
 ///     const GROUPS: &[SyncGroup<Self>] = &[SyncGroup::column("company", Pile::company_id)];
-///     const DELETED_AT: Column<Self, Option<Timestamp>> = Pile::deleted_at;
+///     const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(Pile::deleted_at);
 /// }
 /// ```
 pub trait Synced: Model<Key: TextKey> + serde::Serialize {
@@ -47,8 +47,10 @@ pub trait Synced: Model<Key: TextKey> + serde::Serialize {
     const FIELDS: &'static [SyncField<Self>];
     /// At least one group, or every write fails at commit.
     const GROUPS: &'static [SyncGroup<Self>];
-    /// Setting this column is the protocol's delete.
-    const DELETED_AT: Column<Self, Option<Timestamp>>;
+    /// The soft delete column, as the PHP package's `SoftDeletes` declares it: setting it is the
+    /// protocol's delete. A model without one deletes its rows for good, and its trigger logs the
+    /// `DELETE`.
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = None;
     const LOAD: LoadStrategy = LoadStrategy::Instant;
     /// The index keys a load may ask for the model's rows by. A `Partial` or `OnRequest` model
     /// needs at least one, and an `Instant` model takes none.
@@ -138,7 +140,8 @@ pub struct SyncedTable {
     pub connection: Option<&'static str>,
     pub table: &'static str,
     pub key: &'static str,
-    pub deleted_at: &'static str,
+    /// The soft delete column, or `None` for a model that deletes its rows for good.
+    pub deleted_at: Option<&'static str>,
     pub fields: Vec<(&'static str, FieldPolicy)>,
     pub load: LoadStrategy,
     pub load_keys: Vec<&'static str>,
@@ -169,7 +172,7 @@ impl SyncedTable {
             connection: M::META.connection,
             table: M::META.table,
             key: M::META.key.name(),
-            deleted_at: M::DELETED_AT.name(),
+            deleted_at: M::DELETED_AT.map(|column| column.name()),
             fields: M::FIELDS
                 .iter()
                 .map(|field| (field.name, field.policy))

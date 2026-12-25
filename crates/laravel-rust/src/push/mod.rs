@@ -181,20 +181,20 @@ async fn lock(
             }
         };
         tables[index].1.push(&change.id);
-        if change.op == ChangeOperation::Create {
+        if change.op != ChangeOperation::Create {
             tables[index].2.push(&change.id);
         }
     }
 
     let mut locked = HashMap::new();
 
-    for (table, ids, creates) in tables {
+    for (table, ids, edits) in tables {
         if let Some(model) = models
             .models()
             .iter()
             .find(|model| model.table.table == table)
         {
-            let rows = model.push.lock(ctx, model, ids, creates).await?;
+            let rows = model.push.lock(ctx, model, ids, edits).await?;
             locked.insert(table.to_owned(), rows);
         }
     }

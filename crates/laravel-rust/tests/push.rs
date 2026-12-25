@@ -52,7 +52,7 @@ impl Synced for PushPile {
         SyncGroup::column("company", PushPile::company_id),
         SyncGroup::column("project", PushPile::project_id),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = PushPile::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(PushPile::deleted_at);
 }
 
 /// The same table, with `hours` a counter, as the PHP package's tests/Fixtures/CountedPile.php.
@@ -70,7 +70,7 @@ pub struct CountedPile {
 impl Synced for CountedPile {
     const FIELDS: &[SyncField<Self>] = &[SyncField::new(CountedPile::hours, FieldPolicy::Counter)];
     const GROUPS: &[SyncGroup<Self>] = &[SyncGroup::column("company", CountedPile::company_id)];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = CountedPile::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(CountedPile::deleted_at);
 }
 
 /// A model whose key is a `Ulid`, which writes its ids in lowercase.
@@ -88,7 +88,7 @@ impl Synced for UlidPile {
         SyncField::new(UlidPile::notes, FieldPolicy::LastWriterWins),
     ];
     const GROUPS: &[SyncGroup<Self>] = &[SyncGroup::column("company", UlidPile::company_id)];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = UlidPile::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(UlidPile::deleted_at);
 }
 
 const TABLES_SQL: &str = "

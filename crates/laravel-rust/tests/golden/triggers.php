@@ -18,6 +18,7 @@ use VitisStudio\OfflineSync\Drivers\SyncedTable;
 $tables = [
     new SyncedTable('piles', 'id', 'deleted_at', ['project_id', 'status', 'notes', 'hours'], ['company' => 'company_id', 'project' => 'project_id']),
     new SyncedTable('pile_photos', 'id', 'removed_at', ['caption'], ['public', 'project' => '(SELECT project_id FROM piles WHERE id = NEW.pile_id)', "o'brien" => 'pile_id']),
+    new SyncedTable('pile_checks', 'id', null, ['result'], ['pile' => 'pile_id']),
 ];
 
 $driver = (new ReflectionClass(PostgresDriver::class))->newInstanceWithoutConstructor();

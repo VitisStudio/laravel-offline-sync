@@ -231,8 +231,8 @@ jobs:
       DB_MAX_CONNECTIONS: "20"
       XDEBUG_MODE: "off"
       SYNC_BASE_URL: http://127.0.0.1:8000
-      # The Rust test build has no synced table without deleted_at, no groups that follow a parent, no integer keys or devices, and no earlier blocks kept for a device that registers again, yet.
-      SYNC_WITHOUT: hard-deletes,parent-groups,integer-keys,kept-blocks
+      # The Rust test build has no groups that follow a parent, no integer keys or devices, and no earlier blocks kept for a device that registers again, yet.
+      SYNC_WITHOUT: parent-groups,integer-keys,kept-blocks
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4

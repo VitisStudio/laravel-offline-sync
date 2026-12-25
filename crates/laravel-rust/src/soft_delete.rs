@@ -4,29 +4,39 @@
 
 use std::future::Future;
 
-use laravel::model::UpdateBuilder;
+use laravel::model::{Column, UpdateBuilder};
 use laravel::time::Timestamp;
 
 use crate::log::Synced;
 
-/// The soft-delete path of a [`Synced`] model. Each call is one model update, so hooks and
-/// events run as for `update!`.
+/// The soft-delete path of a [`Synced`] model with a [`DELETED_AT`](Synced::DELETED_AT) column.
+/// Each call is one model update, so hooks and events run as for `update!`. A call on a model
+/// without the column fails to compile.
 pub trait SoftDeletes: Synced {
     fn soft_delete(&mut self) -> impl Future<Output = laravel::Result<()>> + Send + '_ {
         UpdateBuilder::new(self)
-            .set(Self::DELETED_AT, laravel::now())
+            .set(deleted_at::<Self>(), laravel::now())
             .into_future()
     }
 
     fn restore(&mut self) -> impl Future<Output = laravel::Result<()>> + Send + '_ {
         UpdateBuilder::new(self)
-            .set(Self::DELETED_AT, None::<Timestamp>)
+            .set(deleted_at::<Self>(), None::<Timestamp>)
             .into_future()
     }
 
     fn trashed(&self) -> bool {
-        Self::DELETED_AT.get(self).is_some()
+        deleted_at::<Self>().get(self).is_some()
     }
 }
 
 impl<M: Synced> SoftDeletes for M {}
+
+fn deleted_at<M: Synced>() -> Column<M, Option<Timestamp>> {
+    const {
+        match M::DELETED_AT {
+            Some(column) => column,
+            None => panic!("a model without DELETED_AT deletes its rows for good"),
+        }
+    }
+}

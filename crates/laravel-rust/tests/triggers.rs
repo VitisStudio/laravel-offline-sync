@@ -4,16 +4,20 @@ mod support;
 
 use laravel::testing::MakesConsoleRequests as _;
 use laravel_offline_sync::{SyncedTable, trigger_sql};
-use support::{Pile, PilePhoto};
+use support::{Pile, PileCheck, PilePhoto};
 
 /// tests/golden/triggers.php writes the golden file from the PHP package's PostgresDriver, for
-/// the same two fixtures. CI checks that the file still matches it.
+/// the same fixtures. CI checks that the file still matches it.
 #[test]
 fn the_trigger_sql_matches_the_php_generator_for_the_same_declaration() {
-    let rust: String = [SyncedTable::of::<Pile>(), SyncedTable::of::<PilePhoto>()]
-        .iter()
-        .map(|table| format!("-- {}\n{}\n", table.table, trigger_sql(table)))
-        .collect();
+    let rust: String = [
+        SyncedTable::of::<Pile>(),
+        SyncedTable::of::<PilePhoto>(),
+        SyncedTable::of::<PileCheck>(),
+    ]
+    .iter()
+    .map(|table| format!("-- {}\n{}\n", table.table, trigger_sql(table)))
+    .collect();
 
     assert_eq!(rust, include_str!("golden/triggers.sql"));
 }
@@ -56,6 +60,42 @@ async fn make_sync_fields_writes_a_migration_that_adds_deleted_at_and_installs_t
     assert!(migration.contains(&format!(
         "tx.query(r#\"{}\"#)",
         trigger_sql(&SyncedTable::of::<PilePhoto>())
+    )));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn make_sync_fields_adds_no_deleted_at_for_a_model_that_deletes_rows_for_good() {
+    let (app, dir) = support::app_with("make_sync_fields_hard", |models| {
+        models.add::<PileCheck>();
+    })
+    .await;
+
+    app.scope(async || -> laravel::Result<()> {
+        support::run(
+            "CREATE TABLE pile_checks (id text PRIMARY KEY, pile_id text NOT NULL, result text)"
+                .to_owned(),
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    app.command("make:sync-fields PileCheck")
+        .await
+        .assert_successful();
+
+    let migrations = std::path::Path::new(dir.path()).join("database/migrations");
+    let file = std::fs::read_dir(&migrations)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let migration = std::fs::read_to_string(file).unwrap();
+    assert!(!migration.contains(".alter("), "{migration}");
+    assert!(migration.contains(&format!(
+        "tx.query(r#\"{}\"#)",
+        trigger_sql(&SyncedTable::of::<PileCheck>())
     )));
 }
 

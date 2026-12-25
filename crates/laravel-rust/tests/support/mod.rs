@@ -47,7 +47,7 @@ impl Synced for Pile {
         SyncGroup::column("company", Pile::company_id),
         SyncGroup::column("project", Pile::project_id),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = Pile::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(Pile::deleted_at);
 }
 
 /// The other two group forms, a quote in a group name, and a deleted_at of another name.
@@ -72,7 +72,23 @@ impl Synced for PilePhoto {
         ),
         SyncGroup::column("o'brien", PilePhoto::pile_id),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = PilePhoto::removed_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(PilePhoto::removed_at);
+}
+
+/// A check of a pile, which has no deleted_at, so a delete removes its row for good.
+#[model]
+pub struct PileCheck {
+    pub id: String,
+    pub pile_id: String,
+    pub result: Option<String>,
+}
+
+impl Synced for PileCheck {
+    const FIELDS: &[SyncField<Self>] = &[SyncField::new(
+        PileCheck::result,
+        FieldPolicy::LastWriterWins,
+    )];
+    const GROUPS: &[SyncGroup<Self>] = &[SyncGroup::column("pile", PileCheck::pile_id)];
 }
 
 /// A photo that a client loads by its pile, and that reaches its groups through the pile, as the
@@ -100,7 +116,7 @@ impl Synced for PartialPhoto {
             "(SELECT project_id FROM piles WHERE id = NEW.pile_id)",
         ),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = PartialPhoto::removed_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(PartialPhoto::removed_at);
     const LOAD: LoadStrategy = LoadStrategy::Partial;
     const LOAD_KEYS: &[LoadKey<Self>] = &[LoadKey::new(PartialPhoto::pile_id)];
 }
@@ -447,7 +463,7 @@ impl Synced for NotedPile {
         SyncGroup::column("company", NotedPile::company_id),
         SyncGroup::column("project", NotedPile::project_id),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = NotedPile::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(NotedPile::deleted_at);
 }
 
 /// Passes every write that the user's groups allow.

@@ -42,7 +42,7 @@ impl Synced for ProbePile {
         SyncGroup::column("company", ProbePile::company_id),
         SyncGroup::column("project", ProbePile::project_id),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = ProbePile::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(ProbePile::deleted_at);
 }
 
 #[laravel::container::singleton]

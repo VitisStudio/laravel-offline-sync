@@ -136,6 +136,30 @@ pub(crate) async fn existing(table: &Table<'_>, ids: &[&str]) -> laravel::Result
     Ok(existing)
 }
 
+/// The ids among `ids` whose record's last groups in `sync_record_groups` share one with
+/// `groups`. The row of such a record is gone, so the record was deleted while the user held it.
+pub(crate) async fn gone(
+    table: &str,
+    ids: &[&str],
+    groups: &[String],
+) -> laravel::Result<HashSet<String>> {
+    let mut gone = HashSet::new();
+    let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
+    let groups = text_array(&groups);
+
+    for chunk in ids.chunks(CHUNK) {
+        let chunk = text_array(chunk);
+        let rows = db::query!(
+            "SELECT record_id FROM sync_record_groups WHERE table_name = {table} AND record_id = ANY({chunk}::text[]) AND groups && {groups}::text[]"
+        )
+        .select_as::<String>()
+        .await?;
+        gone.extend(rows);
+    }
+
+    Ok(gone)
+}
+
 /// The condition that holds when a row of the table, as stored now, shares a group with `groups`.
 /// Its groups come from the same SQL function as its trigger's.
 pub(crate) fn groups_overlap(table: &str, groups: &[String]) -> String {
@@ -237,6 +261,25 @@ pub(crate) async fn soft_delete(
     }
 
     write(table, &sets, None, row).await
+}
+
+/// Deletes the row with the key `id` for good, which is the protocol's delete for a table
+/// without `deleted_at`. Its trigger logs the delete under the row's groups.
+pub(crate) async fn delete(table: &Table<'_>, id: &str) -> laravel::Result<()> {
+    let row = Map::from_iter([(table.key.to_owned(), Value::String(id.to_owned()))]);
+    let sql = format!(
+        "DELETE FROM {name} AS t USING json_populate_record(NULL::{name}, $1::json) AS r WHERE t.{key} = r.{key}",
+        name = identifier(table.name),
+        key = identifier(table.key),
+    );
+
+    db::default_connection()?
+        .query(AssertSqlSafe(sql))
+        .bind(Value::Object(row).to_string())
+        .delete()
+        .await?;
+
+    Ok(())
 }
 
 async fn write(

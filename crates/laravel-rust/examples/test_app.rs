@@ -1,7 +1,7 @@
 //! An app that registers the offline sync provider and the conformance suite's fixture models and
 //! fixture command, to run the crate's commands and serve its routes. `cargo run --example test_app
 //! -- migrate --force` creates the sync tables and the fixture tables, with their triggers, in the database
-//! that `DATABASE_URL` names. `make:sync-fields Pile` and `make:sync-fields PilePhoto` wrote the
+//! that `DATABASE_URL` names. `make:sync-fields` for `Pile`, `PilePhoto` and `PileCheck` wrote the
 //! triggers' migrations, with `APP_BASE_PATH=examples/app`.
 //!
 //! `cargo run --example test_app` serves the sync routes and the `SyncChanged` channel
@@ -67,7 +67,7 @@ impl Synced for Pile {
         SyncGroup::column("company", Pile::company_id),
         SyncGroup::column("project", Pile::project_id),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = Pile::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(Pile::deleted_at);
 }
 
 /// The `pile_photos` fixture table, which reaches its groups through its pile and loads by it.
@@ -96,9 +96,36 @@ impl Synced for PilePhoto {
             "(SELECT project_id FROM piles WHERE id = NEW.pile_id)",
         ),
     ];
-    const DELETED_AT: Column<Self, Option<Timestamp>> = PilePhoto::deleted_at;
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(PilePhoto::deleted_at);
     const LOAD: LoadStrategy = LoadStrategy::Partial;
     const LOAD_KEYS: &[LoadKey<Self>] = &[LoadKey::new(PilePhoto::pile_id)];
+}
+
+/// The `pile_checks` fixture table, which has no deleted_at, so a delete removes its row for good.
+#[model]
+pub struct PileCheck {
+    pub id: String,
+    pub pile_id: String,
+    pub result: Option<String>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl Synced for PileCheck {
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(PileCheck::pile_id, FieldPolicy::LastWriterWins),
+        SyncField::new(PileCheck::result, FieldPolicy::LastWriterWins),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::sql(
+            "company",
+            "(SELECT company_id FROM piles WHERE id = NEW.pile_id)",
+        ),
+        SyncGroup::sql(
+            "project",
+            "(SELECT project_id FROM piles WHERE id = NEW.pile_id)",
+        ),
+    ];
 }
 
 /// A user of the test build, who carries the groups the resolver returns, as JSON.
@@ -306,8 +333,10 @@ fn main() -> ExitCode {
             app.sync_models()
                 .add::<Pile>()
                 .add::<PilePhoto>()
+                .add::<PileCheck>()
                 .push_pipe::<Pile, AllowPush>()
-                .push_pipe::<PilePhoto, AllowPush>();
+                .push_pipe::<PilePhoto, AllowPush>()
+                .push_pipe::<PileCheck, AllowPush>();
             app.sync_commands().add::<AppendNote>("pile.append_note");
             app.discover(env!("CARGO_CRATE_NAME"));
             #[cfg(feature = "test-build")]

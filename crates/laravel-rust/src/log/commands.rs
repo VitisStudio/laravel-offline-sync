@@ -14,9 +14,9 @@ const STRING_KEY_TYPES: [&str; 4] = ["character varying", "character", "text", "
 
 /// Create a migration that adds the column and the trigger a synced model table needs.
 ///
-/// protocol.md asks three things of a synced table: a string id primary key, which a migration
-/// cannot safely retrofit, a nullable deleted_at, and the trigger that logs every write to it.
-/// The migration adds whichever of the last two is missing or stale.
+/// protocol.md asks of a synced table a string id primary key, which a migration cannot safely
+/// retrofit, and the trigger that logs every write to it. A model that soft deletes also needs
+/// its nullable deleted_at. The migration adds whichever of the last two is missing or stale.
 #[command("make:sync-fields")]
 pub async fn make_sync_fields(
     /// The model's struct name or table, such as Pile or piles.
@@ -64,9 +64,11 @@ pub async fn make_sync_fields(
         return Ok(1);
     }
 
-    let add_deleted_at = !columns.iter().any(|(name, _)| name == table.deleted_at);
+    let add_deleted_at = table
+        .deleted_at
+        .filter(|deleted_at| !columns.iter().any(|(name, _)| name == deleted_at));
 
-    if !add_deleted_at && trigger_state(table).await? == TriggerState::Current {
+    if add_deleted_at.is_none() && trigger_state(table).await? == TriggerState::Current {
         console.info(format!(
             "{} already has every column the protocol needs and a current sync trigger.",
             table.table
@@ -138,14 +140,14 @@ async fn columns(table: &SyncedTable) -> laravel::Result<Vec<(String, String)>> 
 
 /// A forward-only migration, as Laravel Rust's are. A raw string with a delimiter the SQL lacks
 /// holds the trigger SQL as written.
-fn migration(table: &SyncedTable, add_deleted_at: bool) -> String {
+fn migration(table: &SyncedTable, add_deleted_at: Option<&str>) -> String {
     let sql = trigger_sql(table);
     let hashes = "#".repeat(
         (1..)
             .find(|n| !sql.contains(&format!("\"{}", "#".repeat(*n))))
             .expect("a delimiter"),
     );
-    let add_column = if add_deleted_at {
+    let add_column = if let Some(column) = add_deleted_at {
         format!(
             "    tx.schema()
         .alter({table:?}, |table| {{
@@ -155,7 +157,6 @@ fn migration(table: &SyncedTable, add_deleted_at: bool) -> String {
 
 ",
             table = table.table,
-            column = table.deleted_at,
         )
     } else {
         String::new()

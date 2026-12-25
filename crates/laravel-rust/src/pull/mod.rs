@@ -229,9 +229,11 @@ pub(crate) fn load<'a, M: Synced>(
             return Ok(HashMap::new());
         }
 
-        let mut query = laravel::model::__query::<M>()
-            .filter(M::META.key.is_in(keys))
-            .filter(M::DELETED_AT.is_null());
+        let mut query = laravel::model::__query::<M>().filter(M::META.key.is_in(keys));
+
+        if let Some(deleted_at) = M::DELETED_AT {
+            query = query.filter(deleted_at.is_null());
+        }
 
         for pipe in pipes {
             query = pipe(user, query).await?;

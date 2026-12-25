@@ -123,7 +123,13 @@ fn groups_body(table: &SyncedTable) -> String {
 fn log_body(table: &SyncedTable) -> String {
     let name = literal(table.table);
     let key = identifier(table.key);
-    let deleted_at = identifier(table.deleted_at);
+    let deleted = match table.deleted_at {
+        Some(column) => {
+            let column = identifier(column);
+            format!("OLD.{column} IS NOT NULL, NEW.{column} IS NOT NULL")
+        }
+        None => "false, false".to_owned(),
+    };
     let groups = identifier(&format!("{}_sync_groups", table.table));
     let fields: Vec<String> = table
         .fields
@@ -152,7 +158,7 @@ BEGIN
 	ELSIF TG_OP = 'DELETE' THEN
 		PERFORM sync_log_change({name}, OLD.{key}::text, 'delete', {groups}(OLD), '{{}}');
 	ELSE
-		PERFORM sync_log_update({name}, NEW.{key}::text, OLD.{deleted_at} IS NOT NULL, NEW.{deleted_at} IS NOT NULL, {groups}(OLD), {groups}(NEW), array_remove(ARRAY[
+		PERFORM sync_log_update({name}, NEW.{key}::text, {deleted}, {groups}(OLD), {groups}(NEW), array_remove(ARRAY[
 			{changed}
 		]::text[], NULL));
 	END IF;

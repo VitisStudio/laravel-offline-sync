@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{Pile, PilePhoto, TestUser};
+use crate::{Pile, PileCheck, PilePhoto, TestUser};
 
 /// How long a held seed waits for its release, and an await for its hold, before each gives up.
 const HOLD: Duration = Duration::from_secs(10);
@@ -76,7 +76,7 @@ pub async fn reset(holds: Inject<Holds>) -> laravel::Result<NoContent> {
     // triggers refuse TRUNCATE, which skips the log, so the reset turns triggers off.
     db::query!(
         "SET session_replication_role = replica;
-        TRUNCATE test_users, piles, pile_photos, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes RESTART IDENTITY;
+        TRUNCATE test_users, piles, pile_photos, pile_checks, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes RESTART IDENTITY;
         SET session_replication_role = DEFAULT;"
     )
     .unprepared()
@@ -128,6 +128,13 @@ struct PileFields {
 struct PhotoFields {
     pile_id: String,
     caption: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckFields {
+    pile_id: String,
+    result: Option<String>,
 }
 
 pub async fn seed(holds: Inject<Holds>, request: Request) -> laravel::Result<Response> {
@@ -233,6 +240,21 @@ async fn write(seed: &Seed) -> laravel::Result<Map<String, Value>> {
                 .await?;
                 if record.deleted {
                     photo.soft_delete().await?;
+                }
+            }
+            "pile_checks" => {
+                let fields: CheckFields = fields(record)?;
+                if PileCheck::find(id).await?.is_some() {
+                    return Err(exists(record));
+                }
+                let check = create!(PileCheck {
+                    id,
+                    pile_id: fields.pile_id,
+                    result: fields.result
+                })
+                .await?;
+                if record.deleted {
+                    check.delete().await?;
                 }
             }
             table => {

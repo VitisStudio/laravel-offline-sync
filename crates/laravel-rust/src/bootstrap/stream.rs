@@ -111,9 +111,11 @@ pub(crate) fn chunk<'a, M: Synced>(
             return Ok(Vec::new());
         }
 
-        let mut query = laravel::model::__query::<M>()
-            .filter(M::META.key.is_in(keys))
-            .filter(M::DELETED_AT.is_null());
+        let mut query = laravel::model::__query::<M>().filter(M::META.key.is_in(keys));
+
+        if let Some(deleted_at) = M::DELETED_AT {
+            query = query.filter(deleted_at.is_null());
+        }
 
         if let Some((name, value)) = narrow {
             let key = M::LOAD_KEYS

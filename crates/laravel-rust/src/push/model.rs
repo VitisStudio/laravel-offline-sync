@@ -26,8 +26,11 @@ const LEAVES_SCOPE: &str = "The change would move the record out of your sync gr
 pub(crate) struct Locked {
     /// A `HashMap<String, M>` of the rows the user can see, deleted or not, by id.
     rows: Box<dyn Any + Send + Sync>,
-    /// The ids of the pushed creates that exist outside the user's scope.
+    /// The pushed ids that exist outside the user's scope.
     existing: HashSet<String>,
+    /// The ids of pushed updates and deletes whose rows were deleted for good while the user's
+    /// groups held them.
+    gone: HashSet<String>,
     /// The field versions of the locked rows, by id and field.
     versions: HashMap<String, HashMap<String, i64>>,
 }
@@ -44,7 +47,7 @@ pub(crate) trait PushModel: Send + Sync {
         ctx: &'a Ctx<'a>,
         model: &'a SyncModel,
         ids: Vec<&'a str>,
-        creates: Vec<&'a str>,
+        edits: Vec<&'a str>,
     ) -> BoxFuture<'a, Locked>;
 
     fn resolve<'a>(
@@ -77,7 +80,7 @@ impl<M: Synced> PushModel for Typed<M> {
         ctx: &'a Ctx<'a>,
         model: &'a SyncModel,
         ids: Vec<&'a str>,
-        creates: Vec<&'a str>,
+        edits: Vec<&'a str>,
     ) -> BoxFuture<'a, Locked> {
         Box::pin(async move {
             let keys: Vec<M::Key> = ids.iter().filter_map(|id| key::<M>(id)).collect();
@@ -96,18 +99,30 @@ impl<M: Synced> PushModel for Typed<M> {
                 }
             }
 
-            // A create of an id that exists outside the user's scope must not learn that it exists.
-            let elsewhere: Vec<&str> = creates
-                .into_iter()
+            // A change to an id that exists outside the user's scope must not learn that it exists.
+            let mut hidden: Vec<&str> = ids
+                .iter()
+                .copied()
                 .filter(|id| !rows.contains_key(*id))
                 .collect();
-            let existing = store::existing(&self.table(), &elsewhere).await?;
+            hidden.sort_unstable();
+            hidden.dedup();
+            let existing = store::existing(&self.table(), &hidden).await?;
+
+            // sync_record_groups keeps a deleted record's last groups, so an edit of a row deleted
+            // for good is told apart from an id the user never had.
+            let missing: Vec<&str> = edits
+                .into_iter()
+                .filter(|id| hidden.binary_search(id).is_ok() && !existing.contains(*id))
+                .collect();
+            let gone = store::gone(M::META.table, &missing, ctx.groups).await?;
             let locked_ids: Vec<&str> = rows.keys().map(String::as_str).collect();
             let versions = crate::pull::store::field_versions(M::META.table, &locked_ids).await?;
 
             Ok(Locked {
                 rows: Box::new(rows),
                 existing,
+                gone,
                 versions,
             })
         })
@@ -150,11 +165,13 @@ impl<M: Synced> PushModel for Typed<M> {
                 _model: PhantomData,
             };
 
+            let gone = locked.gone.contains(&change.id);
+
             match change.op {
-                ChangeOperation::Delete => push.delete(out, row).await,
+                ChangeOperation::Delete => push.delete(out, row, gone).await,
                 ChangeOperation::Update => {
                     let versions = locked.versions.remove(&change.id).unwrap_or_default();
-                    push.update(out, row, &versions).await
+                    push.update(out, row, gone, &versions).await
                 }
                 ChangeOperation::Create => {
                     let elsewhere = locked.existing.contains(&change.id);
@@ -345,16 +362,16 @@ impl<'a, M: Synced> Push<'a, M> {
         Ok(Ok((record.row, record.values.into_inner())))
     }
 
-    async fn delete(&self, out: &mut Outcomes, row: Option<M>) -> laravel::Result<()> {
+    async fn delete(&self, out: &mut Outcomes, row: Option<M>, gone: bool) -> laravel::Result<()> {
+        if gone || row.as_ref().is_some_and(trashed) {
+            out.applied();
+            return Ok(());
+        }
+
         let Some(row) = row else {
             out.refuse(RejectionReason::OutOfScope, None, None);
             return Ok(());
         };
-
-        if M::DELETED_AT.get(&row).is_some() {
-            out.applied();
-            return Ok(());
-        }
 
         if let Err((reason, message)) = self.pipes(Some(row), PushValues::new(Map::new())).await? {
             out.refuse(reason, Some(message), None);
@@ -362,7 +379,12 @@ impl<'a, M: Synced> Push<'a, M> {
         }
 
         let table = Typed::<M>(PhantomData).table();
-        store::soft_delete(&table, M::DELETED_AT.name(), &self.change.id).await?;
+        match M::DELETED_AT {
+            Some(deleted_at) => {
+                store::soft_delete(&table, deleted_at.name(), &self.change.id).await?
+            }
+            None => store::delete(&table, &self.change.id).await?,
+        }
         out.applied();
 
         Ok(())
@@ -372,17 +394,18 @@ impl<'a, M: Synced> Push<'a, M> {
         &self,
         out: &mut Outcomes,
         row: Option<M>,
+        gone: bool,
         versions: &HashMap<String, i64>,
     ) -> laravel::Result<()> {
+        if gone || row.as_ref().is_some_and(trashed) {
+            out.refuse(RejectionReason::DeletedOnServer, None, None);
+            return Ok(());
+        }
+
         let Some(row) = row else {
             out.refuse(RejectionReason::OutOfScope, None, None);
             return Ok(());
         };
-
-        if M::DELETED_AT.get(&row).is_some() {
-            out.refuse(RejectionReason::DeletedOnServer, None, None);
-            return Ok(());
-        }
 
         let server = object(&row)?;
         let pending: Vec<&(String, super::request::PushedField)> = self
@@ -613,6 +636,10 @@ impl std::fmt::Display for LeavesScope {
 }
 
 impl std::error::Error for LeavesScope {}
+
+fn trashed<M: Synced>(row: &M) -> bool {
+    M::DELETED_AT.is_some_and(|deleted_at| deleted_at.get(row).is_some())
+}
 
 /// A row as JSON, as a pull serves it.
 fn object<M: Synced>(row: &M) -> laravel::Result<Map<String, Value>> {
