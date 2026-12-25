@@ -130,3 +130,20 @@ it('syncs the stored status and result back to the user\'s devices through the p
         ->and($rows['c3']['status'])->toBe('pending')
         ->and($this->actingAs(commander('bob'))->getJson("/sync/pull?cursor={$bobCursor}&schema=1")->json('changes.sync_commands'))->toBeNull();
 });
+
+it('lists the refused commands for an inbox, newest refusal first, with payload, reason and message', function () {
+    sendCommands([appendNote('c1', 1, 'forbidden'), appendNote('c2', 2, 'refused'), appendNote('c3', 3, 'c'), appendNote('c5', 5, 'waits')]);
+    sendCommands([['id' => 'c4', 'seq' => 1, 'name' => 'pile.unknown', 'payload' => ['pile_id' => 'p1']]], 'bob', 'device-2');
+
+    $refused = OfflineSync::refusedCommands()->get()->map(fn (object $row) => [
+        'id' => $row->id, 'user_id' => $row->user_id, 'device_id' => $row->device_id, 'name' => $row->name,
+        'payload' => json_decode($row->payload, true), 'reason' => $row->reason, 'message' => $row->message,
+    ]);
+    [$alice, $bob] = [(string) commander()->id, (string) commander('bob')->id];
+
+    expect($refused->all())->toBe([
+        ['id' => 'c4', 'user_id' => $bob, 'device_id' => 'device-2', 'name' => 'pile.unknown', 'payload' => ['pile_id' => 'p1'], 'reason' => 'validation', 'message' => 'No command is named pile.unknown.'],
+        ['id' => 'c1', 'user_id' => $alice, 'device_id' => 'device-1', 'name' => 'pile.append_note', 'payload' => ['text' => 'forbidden', 'pile_id' => $this->pile->id], 'reason' => 'business_rule', 'message' => 'You may not run pile.append_note.'],
+        ['id' => 'c2', 'user_id' => $alice, 'device_id' => 'device-1', 'name' => 'pile.append_note', 'payload' => ['text' => 'refused', 'pile_id' => $this->pile->id], 'reason' => 'business_rule', 'message' => 'This pile takes no refusals.'],
+    ])->and(OfflineSync::refusedCommands()->where('user_id', $alice)->count())->toBe(2);
+});

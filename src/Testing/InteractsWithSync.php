@@ -74,7 +74,8 @@ trait InteractsWithSync
 
     /**
      * Fails unless the group resolver resolves, at least one model is synced, and every synced
-     * model has its groups, a current sync trigger, and a push pipe to authorize writes.
+     * model has its groups, a current sync trigger, and a push pipe to authorize writes. A
+     * #[CommandOnly] model may have no push pipe: devices then write it only through commands.
      */
     public function assertFailsClosed(): void
     {
@@ -95,8 +96,8 @@ trait InteractsWithSync
         foreach ($models as $model) {
             $problems = [...$problems, ...$model->problems()];
 
-            if ([...config('offline-sync.pipes.push', []), ...$model->pushPipes] === []) {
-                $problems[] = "{$model->class} has no push pipe, so every write to it is refused. Add one under 'push' for it, or under 'pipes.push', in config/offline-sync.php.";
+            if (! $model->commandOnly() && [...config('offline-sync.pipes.push', []), ...$model->pushPipes] === []) {
+                $problems[] = "{$model->class} has no push pipe, so every write to it is refused. Add one under 'push' for it, or under 'pipes.push', in config/offline-sync.php, or mark it #[CommandOnly] if devices write it only through commands.";
             }
         }
 

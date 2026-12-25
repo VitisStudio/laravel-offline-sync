@@ -6,7 +6,9 @@ use PHPUnit\Framework\AssertionFailedError;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Testing\InteractsWithSync;
+use VitisStudio\OfflineSync\Tests\Fixtures\CommandOnlyJob;
 use VitisStudio\OfflineSync\Tests\Fixtures\Crew;
+use VitisStudio\OfflineSync\Tests\Fixtures\CrewJob;
 use VitisStudio\OfflineSync\Tests\Fixtures\EveryCompany;
 use VitisStudio\OfflineSync\Tests\Workbench\AllowPush;
 use VitisStudio\OfflineSync\Tests\Workbench\ConformancePile;
@@ -57,6 +59,22 @@ it('passes when every model has its groups, a current trigger and a push pipe', 
 
     config(['offline-sync.models' => [ConformancePile::class => []], 'offline-sync.pipes.push' => [AllowPush::class]]);
     $this->assertFailsClosed();
+});
+
+it('passes for a command-only model with no push pipe, which refuses every pushed write', function () {
+    config(['offline-sync.models' => [CommandOnlyJob::class => []]]);
+    [$edited, $deleted] = [CrewJob::create(['company_id' => 1, 'name' => 'office']), CrewJob::create(['company_id' => 1, 'name' => 'yard'])];
+    $version = collect($this->syncPull($this->alice)->json('changes.crew_jobs.upserted'))->firstWhere('id', (string) $edited->id)['_field_versions']['name'];
+
+    $this->assertFailsClosed();
+
+    $push = $this->syncPush($this->alice, [
+        ['table' => 'crew_jobs', 'id' => (string) $edited->id, 'op' => 'update', 'fields' => ['name' => ['value' => 'Renamed', 'base' => $version]]],
+        ['table' => 'crew_jobs', 'id' => (string) $deleted->id, 'op' => 'delete'],
+    ])->assertOk();
+
+    expect(array_column($push->json('changes'), 'message'))->toBe(['No push pipe authorizes writes to crew_jobs.', 'crew_jobs records are created and deleted only through commands.'])
+        ->and(CrewJob::pluck('name')->sort()->values()->all())->toBe(['office', 'yard']);
 });
 
 it('fails closed', function (array $config, string $message) {
