@@ -111,16 +111,18 @@ CREATE TABLE sync_prunes (
 	pruned_at timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 ) ENGINE = InnoDB;
 
--- One row for each device a user registered, which mints the ids of the records it creates from
--- its own block of integer keys. A device number is never handed out twice, so a device that
--- registers again gets a new block. token_id names the token the device signs in with, if any.
+-- One row for each time a user registered a device, which mints the ids of the records it creates
+-- from the block of integer keys that row's number names. A device number is never handed out
+-- twice, so a device that registers again gets a new block and keeps its earlier rows, whose ids
+-- its unsent creates may still hold. Its newest row is the device. token_id names the token the
+-- device signs in with, if any, and only the newest row keeps it.
 CREATE TABLE sync_devices (
 	device_no bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
 	user_id varchar(255) NOT NULL,
 	device_id varchar(255) NOT NULL,
 	token_id varchar(255) NULL,
 	created_at timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-	UNIQUE KEY sync_devices_user_device_idx (user_id, device_id),
+	KEY sync_devices_user_device_idx (user_id, device_id, device_no),
 	UNIQUE KEY sync_devices_token_idx (token_id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin;
 
