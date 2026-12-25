@@ -59,7 +59,7 @@ async fn groups_changed_records_a_leave_and_the_next_pull_lists_it_as_left_with_
         let cursor = pull_json(&app, 1, 0).await["cursor"].as_i64().unwrap();
 
         set_groups(1, &["project:1"]).await?;
-        groups_changed::<Groups>(&User { id: 1 }).await?;
+        groups_changed::<Groups>(&User { id: 1, token: None }).await?;
 
         let groups = member_groups(1).await?;
         assert_eq!(groups["project:1"], "current");
@@ -100,7 +100,7 @@ async fn a_push_to_a_row_only_in_a_left_group_is_refused_out_of_scope_and_never_
             .clone();
 
         set_groups(1, &["project:1"]).await?;
-        groups_changed::<Groups>(&User { id: 1 }).await?;
+        groups_changed::<Groups>(&User { id: 1, token: None }).await?;
 
         let response = app
             .post("/sync/push?schema=1")
@@ -134,11 +134,11 @@ async fn groups_changed_waits_for_the_apps_commit_before_it_records_the_change()
 
     app.scope(async || -> laravel::Result<()> {
         set_groups(1, &["project:1"]).await?;
-        groups_changed::<Groups>(&User { id: 1 }).await?;
+        groups_changed::<Groups>(&User { id: 1, token: None }).await?;
 
         db::transaction(async |_| {
             set_groups(1, &["project:2"]).await?;
-            groups_changed::<Groups>(&User { id: 1 }).await?;
+            groups_changed::<Groups>(&User { id: 1, token: None }).await?;
 
             assert_eq!(member_groups(1).await?["project:1"], "current");
             assert_eq!(member_groups(1).await?.get("project:2"), None);
@@ -201,7 +201,9 @@ async fn a_resolver_group_key_that_starts_with_the_servers_prefix_fails_the_pull
             .await;
 
         response.assert_status(500);
-        let error = groups_changed::<Groups>(&User { id: 1 }).await.unwrap_err();
+        let error = groups_changed::<Groups>(&User { id: 1, token: None })
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("is the server's"), "{error}");
         assert_eq!(member_groups(1).await?, json!({}));
 

@@ -7,15 +7,21 @@ use laravel::console::{Console, command};
 use laravel::container::Inject;
 use laravel::db;
 
-use super::{SyncModels, SyncedTable, TriggerState, trigger_sql, trigger_state};
+use laravel::db::AssertSqlSafe;
+
+use super::{SyncModels, SyncedTable, TriggerState, identifier, trigger_sql, trigger_state};
+use crate::devices::KeyBlock;
 
 /// Postgres types whose values reach the wire as strings.
 const STRING_KEY_TYPES: [&str; 4] = ["character varying", "character", "text", "uuid"];
 
+/// The 64-bit integer type, wide enough for the ids devices mint from their blocks.
+const INTEGER_KEY_TYPE: &str = "bigint";
+
 /// Create a migration that adds the column and the trigger a synced model table needs.
 ///
-/// protocol.md asks of a synced table a string id primary key, which a migration cannot safely
-/// retrofit, and the trigger that logs every write to it. A model that soft deletes also needs
+/// protocol.md asks of a synced table a string or bigint id primary key, which a migration cannot
+/// safely retrofit, and the trigger that logs every write to it. A model that soft deletes also needs
 /// its nullable deleted_at. The migration adds whichever of the last two is missing or stale.
 #[command("make:sync-fields")]
 pub async fn make_sync_fields(
@@ -38,12 +44,29 @@ pub async fn make_sync_fields(
         .find(|(name, _)| name == table.key)
         .map(|(_, kind)| kind.as_str());
 
-    if !key_type.is_some_and(|kind| STRING_KEY_TYPES.contains(&kind)) {
+    if !key_type.is_some_and(|kind| STRING_KEY_TYPES.contains(&kind) || kind == INTEGER_KEY_TYPE) {
         console.error(format!(
-            "{}.{} is {}. The protocol needs a string id, such as a ULID.",
+            "{}.{} is {}. The protocol needs a string id, such as a ULID, or a bigint.",
             table.table,
             table.key,
             key_type.unwrap_or("missing")
+        ));
+
+        return Ok(1);
+    }
+
+    if (key_type == Some(INTEGER_KEY_TYPE)) != table.integer_key {
+        console.error(format!(
+            "{}.{} is {}, but {} has {} key.",
+            table.table,
+            table.key,
+            key_type.unwrap_or("missing"),
+            table.model,
+            if table.integer_key {
+                "an integer"
+            } else {
+                "a string"
+            }
         ));
 
         return Ok(1);
@@ -118,25 +141,111 @@ pub async fn make_sync_fields(
     Ok(0)
 }
 
-/// Check that every synced model's table has the trigger its declaration compiles to.
+/// Check that every synced model's table has the trigger its declaration compiles to, and that
+/// an integer key's own ids stop below the device id blocks.
 #[command("sync:check")]
 pub async fn check(models: Inject<SyncModels>, console: &mut Console) -> laravel::Result<u8> {
     let mut failed = false;
 
     for table in models.iter() {
-        match trigger_state(table).await? {
-            TriggerState::Current => console.info(format!("{} OK", table.model)),
-            _ => {
+        match problem(table).await? {
+            None => console.info(format!("{} OK", table.model)),
+            Some(problem) => {
                 failed = true;
-                console.error(format!(
-                    "{} has no current sync trigger, so its writes do not reach sync_changes with their groups. Run make:sync-fields for it and migrate.",
-                    table.model
-                ));
+                console.error(problem);
             }
         }
     }
 
     Ok(u8::from(failed))
+}
+
+/// Cap the keys of every integer-keyed synced model below the device id blocks. It changes
+/// nothing on a second run, so run it after `migrate` whenever a model is added.
+#[command("sync:install")]
+pub async fn install(models: Inject<SyncModels>, console: &mut Console) -> laravel::Result<u8> {
+    for table in models.iter().filter(|table| table.integer_key) {
+        if let Err(error) = cap_keys(table).await {
+            console.error(error.to_string());
+
+            return Ok(1);
+        }
+
+        console.info(format!(
+            "The keys of {} stop at {}, below the device id blocks.",
+            table.table,
+            KeyBlock::OFFICE_LAST
+        ));
+    }
+
+    Ok(0)
+}
+
+/// Why the model's writes would not sync as the protocol needs, or `None`. A stale trigger logs
+/// the wrong fields or groups, and an uncapped integer key could hand out a device's next id.
+pub(crate) async fn problem(table: &SyncedTable) -> laravel::Result<Option<String>> {
+    if trigger_state(table).await? != TriggerState::Current {
+        return Ok(Some(format!(
+            "{} has no current sync trigger, so its writes do not reach sync_changes with their groups. Run make:sync-fields for it and migrate.",
+            table.model
+        )));
+    }
+
+    if table.integer_key && !keys_capped(table).await? {
+        return Ok(Some(format!(
+            "{} has integer keys that are not capped below the device id blocks, so the table's next id could be a device's. Run sync:install.",
+            table.model
+        )));
+    }
+
+    Ok(None)
+}
+
+/// Gives the key's sequence a MAXVALUE, so nextval fails past it. A sequence already past it
+/// fails the ALTER.
+async fn cap_keys(table: &SyncedTable) -> laravel::Result<()> {
+    let connection = connection(table)?;
+    let (name, key) = (identifier(table.table), table.key);
+    let sequence = db::query!(connection, "SELECT pg_get_serial_sequence({name}, {key})")
+        .scalar::<Option<String>>()
+        .await?
+        .flatten()
+        .ok_or_else(|| {
+            laravel::Error::msg(format!(
+                "{}.{} takes its default from no sequence, so its keys cannot be capped.",
+                table.table, table.key
+            ))
+        })?;
+
+    connection
+        .query(AssertSqlSafe(format!(
+            "ALTER SEQUENCE {sequence} MAXVALUE {}",
+            KeyBlock::OFFICE_LAST
+        )))
+        .statement()
+        .await?;
+
+    Ok(())
+}
+
+async fn keys_capped(table: &SyncedTable) -> laravel::Result<bool> {
+    let connection = connection(table)?;
+    let (name, key, last) = (identifier(table.table), table.key, KeyBlock::OFFICE_LAST);
+
+    Ok(db::query!(
+        connection,
+        "SELECT seqmax <= {last} FROM pg_sequence WHERE seqrelid = pg_get_serial_sequence({name}, {key})::regclass"
+    )
+    .scalar::<bool>()
+    .await?
+        == Some(true))
+}
+
+fn connection(table: &SyncedTable) -> laravel::Result<db::Connection> {
+    Ok(match table.connection {
+        Some(name) => db::connection(name)?,
+        None => db::default_connection()?,
+    })
 }
 
 /// Each column of the table `name`, on the synced table's connection, and its Postgres type.

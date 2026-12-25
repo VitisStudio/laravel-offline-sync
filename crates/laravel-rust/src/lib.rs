@@ -14,6 +14,7 @@ mod bootstrap;
 pub mod commands;
 mod config;
 pub mod console;
+pub mod devices;
 pub mod enums;
 pub mod events;
 pub mod groups;
@@ -34,6 +35,7 @@ pub use bootstrap::{BootstrapQuery, bootstrap};
 pub use commands::{Command, CommandRefused, RegistersSyncCommands, SyncCommand, SyncCommands};
 pub use config::SyncConfig;
 pub use console::prune::prune;
+pub use devices::{Device, DeviceLimitReached, KeyBlock, register_device};
 pub use enums::{
     ChangeOperation, CommandStatus, FieldPolicy, LoadStrategy, Outcome, RejectionReason,
 };
@@ -41,8 +43,8 @@ pub use events::{SyncChanged, channels};
 pub use groups::{SyncGroup, SyncGroupResolver, groups_changed};
 pub use load::{LoadQuery, load};
 pub use log::{
-    LoadKey, RegistersSyncModels, SyncField, SyncModels, Synced, SyncedTable, TriggerState,
-    trigger_sql, trigger_state,
+    LoadKey, RegistersSyncModels, SyncField, SyncKey, SyncModels, Synced, SyncedTable,
+    TriggerState, trigger_sql, trigger_state,
 };
 pub use nudge::Nudger;
 pub use pipes::pull::PullPipe;

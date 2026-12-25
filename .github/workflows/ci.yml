@@ -184,6 +184,7 @@ jobs:
         run: |
           psql -c 'CREATE DATABASE sync_live'
           DATABASE_URL=postgres://postgres:postgres@localhost:5432/sync_live cargo run --locked --example test_app -- migrate --force
+          DATABASE_URL=postgres://postgres:postgres@localhost:5432/sync_live cargo run --locked --example test_app -- sync:install
           psql -d sync_live -c '\dt sync_*' -c '\df sync_*'
           count=$(psql -d sync_live -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
           test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
@@ -231,8 +232,8 @@ jobs:
       DB_MAX_CONNECTIONS: "20"
       XDEBUG_MODE: "off"
       SYNC_BASE_URL: http://127.0.0.1:8000
-      # The Rust test build has no integer keys or devices, and no earlier blocks kept for a device that registers again, yet.
-      SYNC_WITHOUT: integer-keys,kept-blocks
+      # The Rust test build keeps no earlier blocks for a device that registers again yet.
+      SYNC_WITHOUT: kept-blocks
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
@@ -257,6 +258,7 @@ jobs:
         run: |
           cargo build --locked --example test_app --features test-build
           target/debug/examples/test_app migrate --force
+          target/debug/examples/test_app sync:install
           nohup target/debug/examples/test_app > "$RUNNER_TEMP/serve.log" 2>&1 &
           for _ in $(seq 50); do
             curl -s -o /dev/null -X POST "$SYNC_BASE_URL/_sync-test/reset" && exit 0

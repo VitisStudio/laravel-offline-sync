@@ -103,7 +103,7 @@ impl<M: Synced> PushModel for Typed<M> {
             let mut hidden: Vec<&str> = ids
                 .iter()
                 .copied()
-                .filter(|id| !rows.contains_key(*id))
+                .filter(|id| key::<M>(id).is_some() && !rows.contains_key(*id))
                 .collect();
             hidden.sort_unstable();
             hidden.dedup();
@@ -184,9 +184,7 @@ impl<M: Synced> PushModel for Typed<M> {
 
 /// The key that `id` spells, when the key type writes it the same way.
 fn key<M: Synced>(id: &str) -> Option<M::Key> {
-    serde_json::from_value::<M::Key>(Value::String(id.to_owned()))
-        .ok()
-        .filter(|key| key.to_string() == id)
+    <M::Key as crate::log::SyncKey>::parse(id).filter(|key| key.to_string() == id)
 }
 
 /// The rows of `M` with these keys that the user can see: in the user's groups, as the row's

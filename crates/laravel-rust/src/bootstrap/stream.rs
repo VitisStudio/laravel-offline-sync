@@ -104,7 +104,7 @@ pub(crate) fn chunk<'a, M: Synced>(
             .expect("SyncModels keeps each model's pull pipes beside its reader");
         let keys: Vec<M::Key> = ids
             .into_iter()
-            .filter_map(|id| serde_json::from_value(Value::String(id)).ok())
+            .filter_map(|id| <M::Key as crate::log::SyncKey>::parse(&id))
             .collect();
 
         if keys.is_empty() {

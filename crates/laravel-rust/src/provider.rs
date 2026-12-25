@@ -8,7 +8,8 @@ use crate::log::RegistersSyncModels as _;
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 /// Registers the sync migrations, the package's settings, the model and command registries,
-/// `make:sync-fields`, `sync:check`, `sync:nudge`, and `sync:prune`, which runs daily.
+/// `make:sync-fields`, `sync:check`, `sync:install`, `sync:nudge`, and `sync:prune`, which runs
+/// daily.
 /// The app mounts the sync [`routes`](crate::routes) and the [`channels`](crate::channels) of
 /// [`SyncChanged`](crate::SyncChanged) behind its own auth middleware, and runs `sync:nudge` as a
 /// worker of its own.

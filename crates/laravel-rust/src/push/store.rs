@@ -115,19 +115,21 @@ pub(crate) fn wire_order(mut result: Map<String, Value>) -> Map<String, Value> {
     ordered
 }
 
-/// The ids among `ids` that name a row of the table, deleted or not.
+/// The ids among `ids`, each spelled as the key writes it, that name a row of the table, deleted
+/// or not. Each id takes the key's own type, so the key's index finds it.
 pub(crate) async fn existing(table: &Table<'_>, ids: &[&str]) -> laravel::Result<HashSet<String>> {
     let mut existing = HashSet::new();
 
     for chunk in ids.chunks(CHUNK) {
+        let keys: Vec<Value> = chunk.iter().map(|id| json!({ table.key: id })).collect();
         let sql = format!(
-            "SELECT {key}::text FROM {table} WHERE {key}::text = ANY($1::text[])",
+            "SELECT {key}::text FROM {table} WHERE {key} IN (SELECT r.{key} FROM json_populate_recordset(NULL::{table}, $1::json) AS r)",
             key = identifier(table.key),
             table = identifier(table.name),
         );
         let rows = db::default_connection()?
             .query(AssertSqlSafe(sql))
-            .bind(text_array(chunk))
+            .bind(Value::Array(keys).to_string())
             .select_as::<String>()
             .await?;
         existing.extend(rows);

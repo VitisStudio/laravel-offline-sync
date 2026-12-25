@@ -57,6 +57,15 @@ pub trait SyncGroupResolver: Send + Sync + 'static {
         &self,
         user: &Self::User,
     ) -> impl Future<Output = laravel::Result<Vec<String>>> + Send;
+
+    /// The id of the token the user's request signed in with, as Sanctum's
+    /// `currentAccessToken()` gives it. A device registered with a token is bound to it, so a
+    /// push as that device needs it, and it pushes as no other device. An app whose tokens bind no
+    /// devices keeps the default, `None`.
+    fn token_id(&self, user: &Self::User) -> Option<String> {
+        let _ = user;
+        None
+    }
 }
 
 /// One sync group of a model `M`, in the four forms the PHP package's `$syncGroups` takes. The

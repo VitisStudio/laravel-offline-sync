@@ -190,10 +190,12 @@ CREATE TABLE pile_photos (id text PRIMARY KEY, pile_id text NOT NULL, caption te
 CREATE TABLE test_users (id bigint PRIMARY KEY, groups text NOT NULL);
 ";
 
-/// A user whose bearer token is their id, and whose groups are the JSON list in `test_users`.
+/// A user whose bearer token is their id, and whose groups are the JSON list in `test_users`. A
+/// bearer token `<id>.<token>` also names the token the request signed in with.
 #[derive(Clone)]
 pub struct User {
     pub id: i64,
+    pub token: Option<String>,
 }
 
 impl Authenticatable for User {
@@ -219,10 +221,15 @@ impl RequestGuard for Tokens {
     type User = User;
 
     async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
-        Ok(request
-            .bearer_token()
-            .and_then(|token| token.parse().ok())
-            .map(|id| User { id }))
+        let Some(bearer) = request.bearer_token() else {
+            return Ok(None);
+        };
+        let (id, token) = match bearer.split_once('.') {
+            Some((id, token)) => (id, Some(token.to_owned())),
+            None => (bearer, None),
+        };
+
+        Ok(id.parse().ok().map(|id| User { id, token }))
     }
 }
 
@@ -231,6 +238,10 @@ pub struct Groups;
 
 impl SyncGroupResolver for Groups {
     type User = User;
+
+    fn token_id(&self, user: &User) -> Option<String> {
+        user.token.clone()
+    }
 
     async fn groups_for(&self, user: &User) -> laravel::Result<Vec<String>> {
         let id = user.id;

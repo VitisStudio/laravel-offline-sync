@@ -40,7 +40,7 @@ async fn app(name: &str) -> (laravel::Application, support::tempfile_dir::Dir) {
 /// A user with these groups, recorded in `sync_user_groups` as a pull would record them.
 async fn member(id: i64, groups: &[&str]) -> laravel::Result<()> {
     set_groups(id, groups).await?;
-    groups_changed::<Groups>(&User { id }).await
+    groups_changed::<Groups>(&User { id, token: None }).await
 }
 
 /// A nudger that has started listening, after the setup's own commits.

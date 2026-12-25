@@ -25,6 +25,7 @@ use self::request::{InvalidPush, PushRequest, PushedChange};
 use self::store::{NewOutcome, key_id};
 use crate::commands::SyncCommands;
 use crate::config::SyncConfig;
+use crate::devices::{self, Device, KeyBlock, WrongDevice};
 use crate::enums::{ChangeOperation, Outcome, RejectionReason};
 use crate::groups::{self, SyncGroupResolver};
 use crate::log::SyncModels;
@@ -37,10 +38,12 @@ pub struct PushQuery {
     schema: Option<String>,
 }
 
-/// The user and the groups of one push, for the steps that know the model's type.
+/// The user, the groups and the registered device of one push, for the steps that know the
+/// model's type.
 pub(crate) struct Ctx<'a> {
     pub(crate) user: &'a (dyn Any + Send + Sync),
     pub(crate) groups: &'a [String],
+    pub(crate) device: Option<&'a Device>,
 }
 
 /// One change while its push runs.
@@ -85,10 +88,16 @@ pub async fn push<R: SyncGroupResolver>(
     };
 
     let user_id = groups::user_id(&user)?;
+    let token = resolver.token_id(&user);
+    let device = match devices::resolve(&user_id, &push.device, token.as_deref()).await? {
+        Ok(device) => device,
+        Err(WrongDevice(problem)) => return Ok(message(StatusCode::FORBIDDEN, problem)),
+    };
     let groups = groups::refresh(&*resolver, &user, &user_id).await?;
     let ctx = Ctx {
         user: &user,
         groups: &groups,
+        device: device.as_ref(),
     };
 
     Ok(Json(run(&ctx, &models, &commands, &user_id, push).await?).into_response())
@@ -239,8 +248,14 @@ async fn resolve(
         }
     }
 
-    // A resend of field results gets them back and changes nothing, whatever happened since.
+    // A resend of field results gets them back and changes nothing, whatever happened since,
+    // even after the device registered again and its old block no longer passes the key check.
     if !change.fields.is_empty() && out.stored_fields.len() == change.fields.len() {
+        return Ok(());
+    }
+
+    if let Some(problem) = key_refusal(change, &model.table, ctx.device) {
+        out.refuse(RejectionReason::Validation, Some(problem), None);
         return Ok(());
     }
 
@@ -249,6 +264,47 @@ async fn resolve(
         .expect("the push locks every synced table it names");
 
     model.push.resolve(ctx, model, rows, draft).await
+}
+
+/// Why the change's id or operation is refused before its record is read: a command-only table
+/// takes no pushed create or delete, an integer key is a decimal integer, and a new integer id
+/// lies in the pushing device's block.
+fn key_refusal(
+    change: &PushedChange,
+    table: &crate::log::SyncedTable,
+    device: Option<&Device>,
+) -> Option<String> {
+    if change.op != ChangeOperation::Update && table.command_only {
+        return Some(format!(
+            "{} records are created and deleted only through commands.",
+            change.table
+        ));
+    }
+
+    if !table.integer_key {
+        return None;
+    }
+
+    if !integer_id(&change.id) {
+        return Some(format!("A {} id is a decimal integer.", change.table));
+    }
+
+    if change.op == ChangeOperation::Create
+        && !device.is_some_and(|device| KeyBlock::owns(device, &change.id))
+    {
+        return Some(
+            "A new id must come from the id block of the device that pushes it.".to_owned(),
+        );
+    }
+
+    None
+}
+
+/// A positive decimal integer with no leading zero that fits in a bigint.
+fn integer_id(id: &str) -> bool {
+    !id.starts_with('0')
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+        && id.parse::<i64>().is_ok_and(|id| id > 0)
 }
 
 /// Gives each overridden field its record's version from this transaction, or logs a new change

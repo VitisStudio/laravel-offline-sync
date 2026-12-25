@@ -1,8 +1,9 @@
 //! An app that registers the offline sync provider and the conformance suite's fixture models and
 //! fixture command, to run the crate's commands and serve its routes. `cargo run --example test_app
 //! -- migrate --force` creates the sync tables and the fixture tables, with their triggers, in the database
-//! that `DATABASE_URL` names. `make:sync-fields` for `Pile`, `PilePhoto` and `PileCheck` wrote the
-//! triggers' migrations, with `APP_BASE_PATH=examples/app`.
+//! that `DATABASE_URL` names, and `sync:install` then caps the `crew_jobs` keys below the device id
+//! blocks. `make:sync-fields` for each fixture model wrote the triggers' migrations, with
+//! `APP_BASE_PATH=examples/app`.
 //!
 //! `cargo run --example test_app` serves the sync routes and the `SyncChanged` channel
 //! authorization behind a bearer token guard, `sync:nudge` broadcasts, and `reverb:start` runs the
@@ -121,6 +122,27 @@ impl Synced for PileCheck {
         SyncGroup::parent("company", PileCheck::pile_id, Pile::company_id),
         SyncGroup::parent("project", PileCheck::pile_id, Pile::project_id),
     ];
+}
+
+/// The `crew_jobs` fixture table, with an integer key as an app's own tables have, so devices mint
+/// its new ids from their blocks.
+#[model]
+pub struct CrewJob {
+    pub id: i64,
+    pub company_id: i64,
+    pub name: Option<String>,
+    pub deleted_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl Synced for CrewJob {
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(CrewJob::company_id, FieldPolicy::LastWriterWins),
+        SyncField::new(CrewJob::name, FieldPolicy::LastWriterWins),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[SyncGroup::column("company", CrewJob::company_id)];
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(CrewJob::deleted_at);
 }
 
 /// A user of the test build, who carries the groups the resolver returns, as JSON.
@@ -329,9 +351,11 @@ fn main() -> ExitCode {
                 .add::<Pile>()
                 .add::<PilePhoto>()
                 .add::<PileCheck>()
+                .add::<CrewJob>()
                 .push_pipe::<Pile, AllowPush>()
                 .push_pipe::<PilePhoto, AllowPush>()
-                .push_pipe::<PileCheck, AllowPush>();
+                .push_pipe::<PileCheck, AllowPush>()
+                .push_pipe::<CrewJob, AllowPush>();
             app.sync_commands().add::<AppendNote>("pile.append_note");
             app.discover(env!("CARGO_CRATE_NAME"));
             #[cfg(feature = "test-build")]

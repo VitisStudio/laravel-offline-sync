@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{Pile, PileCheck, PilePhoto, TestUser};
+use crate::{CrewJob, Pile, PileCheck, PilePhoto, TestUser};
 
 /// How long a held seed waits for its release, and an await for its hold, before each gives up.
 const HOLD: Duration = Duration::from_secs(10);
@@ -35,6 +35,7 @@ pub fn routes(route: &mut Router) {
     route.post("/_sync-test/seed", seed);
     route.post("/_sync-test/await", await_hold);
     route.post("/_sync-test/release", release);
+    route.post("/_sync-test/device", device);
     route.post("/_sync-test/groups", groups);
     route.post("/_sync-test/age", age);
     route.post("/_sync-test/prune", prune);
@@ -76,7 +77,7 @@ pub async fn reset(holds: Inject<Holds>) -> laravel::Result<NoContent> {
     // triggers refuse TRUNCATE, which skips the log, so the reset turns triggers off.
     db::query!(
         "SET session_replication_role = replica;
-        TRUNCATE test_users, piles, pile_photos, pile_checks, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes RESTART IDENTITY;
+        TRUNCATE test_users, piles, pile_photos, pile_checks, crew_jobs, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes, sync_devices RESTART IDENTITY;
         SET session_replication_role = DEFAULT;"
     )
     .unprepared()
@@ -128,6 +129,13 @@ struct PileFields {
 struct PhotoFields {
     pile_id: String,
     caption: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobFields {
+    company_id: i64,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +265,24 @@ async fn write(seed: &Seed) -> laravel::Result<Map<String, Value>> {
                     check.delete().await?;
                 }
             }
+            "crew_jobs" => {
+                let fields: JobFields = fields(record)?;
+                let id: i64 = id.parse().map_err(|_| {
+                    laravel::Error::msg(format!("The crew_jobs id {id} is not an integer."))
+                })?;
+                if CrewJob::find(id).await?.is_some() {
+                    return Err(exists(record));
+                }
+                let mut job = create!(CrewJob {
+                    id,
+                    company_id: fields.company_id,
+                    name: fields.name
+                })
+                .await?;
+                if record.deleted {
+                    job.soft_delete().await?;
+                }
+            }
             table => {
                 return Err(laravel::Error::msg(format!(
                     "{table} is not a fixture table."
@@ -315,6 +341,35 @@ fn hold_key(request: &Request) -> Result<String, String> {
     } else {
         Err("The request needs a hold key.".to_owned())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceRequest {
+    user: String,
+    device: String,
+}
+
+/// Registers a device for a seeded user, as the app does at sign-in, with no token.
+pub async fn device(request: Request) -> laravel::Result<Response> {
+    const PROBLEM: &str = "The request needs a seeded user key and a device id.";
+    let Ok(DeviceRequest { user, device }) = body(&request) else {
+        return Ok(invalid(PROBLEM));
+    };
+    let Some(user) = TestUser::first_where(TestUser::key.eq(&user)).await? else {
+        return Ok(invalid(PROBLEM));
+    };
+    if device.is_empty() {
+        return Ok(invalid(PROBLEM));
+    }
+
+    let registered = laravel_offline_sync::register_device(&user, &device, None).await?;
+    let block = registered.block();
+
+    Ok(
+        Json(json!({ "device_no": registered.number, "first": block.first, "last": block.last }))
+            .into_response(),
+    )
 }
 
 #[derive(Deserialize)]

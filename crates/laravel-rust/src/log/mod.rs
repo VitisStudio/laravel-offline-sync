@@ -16,6 +16,7 @@ use laravel::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub(crate) use self::commands::problem;
 pub use self::trigger::{TriggerState, trigger_sql, trigger_state};
 pub(crate) use self::trigger::{identifier, literal};
 use crate::bootstrap::stream::ChunkReader;
@@ -42,7 +43,7 @@ use crate::push::model::PushModel;
 ///     const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(Pile::deleted_at);
 /// }
 /// ```
-pub trait Synced: Model<Key: TextKey> + serde::Serialize {
+pub trait Synced: Model<Key: SyncKey> + serde::Serialize {
     /// The synced fields, in the order the trigger lists them.
     const FIELDS: &'static [SyncField<Self>];
     /// At least one group, or every write fails at commit.
@@ -51,6 +52,9 @@ pub trait Synced: Model<Key: TextKey> + serde::Serialize {
     /// protocol's delete. A model without one deletes its rows for good, and its trigger logs the
     /// `DELETE`.
     const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = None;
+    /// Devices create and delete the model's rows only through commands, as the PHP package's
+    /// `#[CommandOnly]` declares. A pushed create or delete is refused with `validation`.
+    const COMMAND_ONLY: bool = false;
     const LOAD: LoadStrategy = LoadStrategy::Instant;
     /// The index keys a load may ask for the model's rows by. A `Partial` or `OnRequest` model
     /// needs at least one, and an `Instant` model takes none.
@@ -95,15 +99,45 @@ fn key_matches<M: Model, T: DeserializeOwned + IntoExpr + 'static>(
     Some(col(format!("{}.{name}", M::META.table)).eq(value))
 }
 
-/// A key the protocol can send as a string id. A ULID is the usual choice. A `Ulid` or `Uuid` key
-/// writes its ids in lowercase, so a push refuses an id in another spelling, such as an uppercase
-/// ULID, with `validation`: it would otherwise reach the log as the client spelled it and the
-/// client's next pull as the key writes it, as two records.
-pub trait TextKey: sealed::Sealed {}
+/// A key the protocol can send as a string id: a ULID, a UUID, a string, or an `i64`, which the
+/// wire carries as its decimal digits. A `Ulid` or `Uuid` key writes its ids in lowercase, so a
+/// push refuses an id in another spelling, such as an uppercase ULID, with `validation`: it would
+/// otherwise reach the log as the client spelled it and the client's next pull as the key writes
+/// it, as two records. Devices mint the new ids of an `i64` key from their blocks.
+pub trait SyncKey: sealed::Sealed + Sized {
+    /// Whether the key is an integer, whose new ids come from the pushing device's block.
+    const INTEGER: bool = false;
 
-impl TextKey for String {}
-impl TextKey for Ulid {}
-impl TextKey for Uuid {}
+    /// The key that a wire id names, or `None` when it names none.
+    fn parse(id: &str) -> Option<Self>;
+}
+
+impl SyncKey for String {
+    fn parse(id: &str) -> Option<Self> {
+        Some(id.to_owned())
+    }
+}
+
+impl SyncKey for Ulid {
+    fn parse(id: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(id.to_owned())).ok()
+    }
+}
+
+impl SyncKey for Uuid {
+    fn parse(id: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(id.to_owned())).ok()
+    }
+}
+
+/// A positive integer. Its ids on the wire are strings of decimal digits.
+impl SyncKey for i64 {
+    const INTEGER: bool = true;
+
+    fn parse(id: &str) -> Option<Self> {
+        id.parse().ok().filter(|id| *id > 0)
+    }
+}
 
 mod sealed {
     pub trait Sealed {}
@@ -111,6 +145,7 @@ mod sealed {
     impl Sealed for String {}
     impl Sealed for laravel::str::Ulid {}
     impl Sealed for laravel::str::Uuid {}
+    impl Sealed for i64 {}
 }
 
 /// One synced field of a model `M` and how a push merges it.
@@ -145,6 +180,9 @@ pub struct SyncedTable {
     pub fields: Vec<(&'static str, FieldPolicy)>,
     pub load: LoadStrategy,
     pub load_keys: Vec<&'static str>,
+    /// Whether the key is an integer, whose new ids devices mint from their blocks.
+    pub integer_key: bool,
+    pub command_only: bool,
     pub(crate) groups: Vec<GroupKind>,
 }
 
@@ -179,6 +217,8 @@ impl SyncedTable {
                 .collect(),
             load: M::LOAD,
             load_keys: M::LOAD_KEYS.iter().map(|key| key.name).collect(),
+            integer_key: M::Key::INTEGER,
+            command_only: M::COMMAND_ONLY,
             groups: M::GROUPS.iter().map(|group| group.kind).collect(),
         }
     }

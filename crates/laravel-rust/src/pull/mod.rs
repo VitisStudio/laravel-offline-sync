@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::rows as commands;
 use crate::config::SyncConfig;
 use crate::groups::{self, SyncGroupResolver};
-use crate::log::{SyncModel, SyncModels, Synced, SyncedTable, TriggerState, trigger_state};
+use crate::log::{SyncModel, SyncModels, Synced, SyncedTable};
 use crate::pipes::pull::{BoxFuture, ErasedPullPipe};
 
 /// The largest version a JSON integer holds exactly, 2^53 - 1.
@@ -122,11 +122,8 @@ pub(crate) fn query_integer(value: Option<&str>) -> Option<i64> {
 /// fields or groups.
 async fn problems(models: &SyncModels) -> laravel::Result<Option<String>> {
     for table in models.iter() {
-        if trigger_state(table).await? != TriggerState::Current {
-            return Ok(Some(format!(
-                "{} has no current sync trigger, so its writes do not reach sync_changes with their groups. Run make:sync-fields for it and migrate.",
-                table.model
-            )));
+        if let Some(problem) = crate::log::problem(table).await? {
+            return Ok(Some(problem));
         }
     }
 
@@ -222,7 +219,7 @@ pub(crate) fn load<'a, M: Synced>(
         // An id that is not a key of the model names no row, so the pull lists it as deleted.
         let keys: Vec<M::Key> = ids
             .into_iter()
-            .filter_map(|id| serde_json::from_value(Value::String(id)).ok())
+            .filter_map(|id| <M::Key as crate::log::SyncKey>::parse(&id))
             .collect();
 
         if keys.is_empty() {
