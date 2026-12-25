@@ -204,12 +204,6 @@ final class Pusher
             return $draft->refuse(RejectionReason::Validation, "{$change->table} is not a synced table.");
         }
 
-        $model = $models->forTable($change->table);
-
-        if ($message = self::keyRefusal($change, $model, $device)) {
-            return $draft->refuse(RejectionReason::Validation, $message);
-        }
-
         foreach (array_keys($change->fields) as $field) {
             if (isset($stored[$change->fieldKey($field)->id()])) {
                 $draft->fields[$field] = $stored[$change->fieldKey($field)->id()];
@@ -217,9 +211,16 @@ final class Pusher
             }
         }
 
-        // A resend of field results gets them back and changes nothing, whatever happened since.
+        // A resend of field results gets them back and changes nothing, whatever happened since,
+        // even after the device registered again and its old block no longer passes the key check.
         if ($change->fields !== [] && count($draft->storedFields) === count($change->fields)) {
             return $draft;
+        }
+
+        $model = $models->forTable($change->table);
+
+        if ($message = self::keyRefusal($change, $model, $device)) {
+            return $draft->refuse(RejectionReason::Validation, $message);
         }
 
         return match ($change->op) {
