@@ -124,6 +124,7 @@ fn a_block_holds_2_24_ids_above_the_server_ids_and_the_last_device_stays_below_2
         user_id: "1".into(),
         id: "phone".into(),
         token: None,
+        earlier: vec![1],
     };
     let block = device.block();
 
@@ -133,6 +134,12 @@ fn a_block_holds_2_24_ids_above_the_server_ids_and_the_last_device_stays_below_2
     assert!(KeyBlock::of(KeyBlock::LAST_DEVICE + 1).last >= 1 << 53);
     assert!(KeyBlock::owns(&device, &block.first.to_string()));
     assert!(KeyBlock::owns(&device, &block.last.to_string()));
+    assert!(KeyBlock::owns(
+        &device,
+        &(KeyBlock::of(1).first + 9).to_string()
+    ));
+    assert!(!KeyBlock::owns(&device, &KeyBlock::of(2).first.to_string()));
+    assert!(!KeyBlock::owns(&device, &KeyBlock::OFFICE_LAST.to_string()));
     for id in [
         (block.first - 1).to_string(),
         (block.last + 1).to_string(),
@@ -156,6 +163,7 @@ async fn a_device_that_registers_again_gets_a_new_block_and_no_number_past_the_l
 
         assert_ne!(first.number, again.number);
         assert_ne!(again.number, other.number);
+        assert_eq!(again.earlier, [first.number]);
         assert!(register_device(&user(1), "", None).await.is_err());
 
         run(format!(
@@ -267,6 +275,68 @@ async fn a_resend_of_an_applied_create_is_answered_after_the_device_registers_ag
 
         assert_eq!(sent["changes"][0]["fields"]["name"]["outcome"], "applied");
         assert_eq!(resent, sent);
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_from_an_earlier_block_applies_after_the_device_registers_again_for_that_device_only()
+ {
+    let (app, _dir) = app("kept_blocks").await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let first = register_device(&user(1), "phone-1", Some("tok-1"))
+            .await?
+            .block()
+            .first;
+        register_device(&user(1), "phone-1", Some("tok-2")).await?;
+        register_device(&user(1), "phone-2", None).await?;
+        register_device(&user(2), "phone-1", None).await?;
+        let tokens = db::query!("SELECT count(token_id) FROM sync_devices")
+            .scalar::<i64>()
+            .await?;
+
+        let (moved, _) = push(
+            &app,
+            "1.tok-1",
+            "phone-1",
+            json!([create("crew_jobs", first + 7)]),
+        )
+        .await;
+        let (_, other_device) = push(
+            &app,
+            "1",
+            "phone-2",
+            json!([create("crew_jobs", first + 8)]),
+        )
+        .await;
+        let (_, other_user) = push(
+            &app,
+            "2",
+            "phone-1",
+            json!([create("crew_jobs", first + 9)]),
+        )
+        .await;
+        let (_, applied) = push(
+            &app,
+            "1.tok-2",
+            "phone-1",
+            json!([create("crew_jobs", first + 7)]),
+        )
+        .await;
+
+        assert_eq!(tokens, Some(1));
+        assert_eq!(moved, 403);
+        assert_eq!(other_device["changes"][0]["reason"], "validation");
+        assert_eq!(other_user["changes"][0]["reason"], "validation");
+        assert_eq!(applied["changes"][0].get("message"), None);
+        assert_eq!(
+            applied["changes"][0]["fields"]["name"]["outcome"],
+            "applied"
+        );
 
         Ok(())
     })

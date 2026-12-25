@@ -9,13 +9,17 @@ use laravel::db;
 
 use crate::groups::user_id;
 
-/// One row of `sync_devices`: a user's device, the id it pushes as, and the token it is bound to.
+/// A user's device, the id it pushes as, and the token it is bound to, from its newest
+/// `sync_devices` row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub number: i64,
     pub user_id: String,
     pub id: String,
     pub token: Option<String>,
+    /// The numbers the device registered under before, oldest first, whose blocks its unsent
+    /// creates may still use.
+    pub earlier: Vec<i64>,
 }
 
 impl Device {
@@ -52,17 +56,22 @@ impl KeyBlock {
         }
     }
 
-    /// Whether the id, as the wire carries it, lies in the device's block.
+    /// Whether the id, as the wire carries it, lies in the device's block or one of its earlier
+    /// blocks.
     #[must_use]
     pub fn owns(device: &Device, id: &str) -> bool {
-        let block = device.block();
         let canonical =
             id.len() <= 16 && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit());
+        let Some(id) = id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| canonical && *id > Self::OFFICE_LAST)
+        else {
+            return false;
+        };
+        let number = (id - Self::OFFICE_LAST - 1) / Self::SIZE;
 
-        canonical
-            && id
-                .parse::<i64>()
-                .is_ok_and(|id| (block.first..=block.last).contains(&id))
+        number == device.number || device.earlier.contains(&number)
     }
 }
 
@@ -86,9 +95,10 @@ impl std::error::Error for DeviceLimitReached {}
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct WrongDevice(pub(crate) &'static str);
 
-/// Registers the user's device under a new device number, which no device had before, so a
-/// device that registers again gets a new block and its old one is spent. `token` is the id of
-/// the token the device signs in with, which binds the two.
+/// Registers the user's device under a new device number, which no device had before. A device
+/// that registers again gets a new block and keeps its earlier ones, so a create it minted before
+/// it signed in again still applies. `token` is the id of the token the device signs in with,
+/// which binds the two, and it moves to the new row.
 ///
 /// # Errors
 ///
@@ -108,9 +118,16 @@ pub async fn register_device<U: Authenticatable>(
     let user_id = user_id(user)?;
 
     db::transaction(async |_| {
-        db::query!("DELETE FROM sync_devices WHERE user_id = {user_id} AND device_id = {device}")
-            .delete()
-            .await?;
+        let earlier = db::query!(
+            "SELECT device_no FROM sync_devices WHERE user_id = {user_id} AND device_id = {device} ORDER BY device_no"
+        )
+        .select_as::<i64>()
+        .await?;
+        db::query!(
+            "UPDATE sync_devices SET token_id = NULL WHERE user_id = {user_id} AND device_id = {device}"
+        )
+        .update()
+        .await?;
         let number = db::query!(
             "INSERT INTO sync_devices (user_id, device_id, token_id) VALUES ({user_id}, {device}, {token}) RETURNING device_no"
         )
@@ -127,6 +144,7 @@ pub async fn register_device<U: Authenticatable>(
             user_id: user_id.clone(),
             id: device.to_owned(),
             token: token.map(str::to_owned),
+            earlier,
         })
     })
     .await
@@ -142,11 +160,12 @@ pub(crate) async fn resolve(
 ) -> laravel::Result<Result<Option<Device>, WrongDevice>> {
     let rows = db::query!(
         "SELECT device_no, user_id, device_id, token_id FROM sync_devices
-        WHERE (user_id = {user_id} AND device_id = {device}) OR token_id = {token}"
+        WHERE (user_id = {user_id} AND device_id = {device}) OR token_id = {token}
+        ORDER BY device_no"
     )
     .select()
     .await?;
-    let mut found = None;
+    let mut found: Option<Device> = None;
 
     for row in rows {
         let row = Device {
@@ -154,14 +173,27 @@ pub(crate) async fn resolve(
             user_id: row.try_get("user_id")?,
             id: row.try_get("device_id")?,
             token: row.try_get("token_id")?,
+            earlier: Vec::new(),
         };
         let same = row.user_id == user_id && row.id == device;
 
         if token.is_some() && row.token.as_deref() == token && !same {
             return Ok(Err(WrongDevice("This token is bound to another device.")));
         }
+        // The rows come oldest first, so the device is its newest row, and the rest are earlier.
         if same {
-            found = Some(row);
+            let earlier = match found {
+                Some(Device {
+                    mut earlier,
+                    number,
+                    ..
+                }) => {
+                    earlier.push(number);
+                    earlier
+                }
+                None => Vec::new(),
+            };
+            found = Some(Device { earlier, ..row });
         }
     }
 
