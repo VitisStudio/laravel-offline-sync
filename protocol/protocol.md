@@ -153,7 +153,7 @@ The server handles each change in this order.
 1. Look up the change's record result key in `sync_mutations`, among the pushing user's outcomes. When the key exists, return the stored record result and write nothing. See [Resends](#resends).
 2. Refuse with `validation`, before reading the record, a `create` or `delete` of a command-only table, an id of an integer-keyed table that is not a decimal integer, and a `create` of an integer-keyed table whose id is not in the pushing device's block. See [Integer keys](#integer-keys).
 3. Load the record through the user's groups and the pull pipes, with `FOR UPDATE`. Include soft-deleted records. For a `create`, compute the groups of the pushed record. A record that exists but that the user cannot see, an `update` or `delete` of a record that never existed or whose last groups in `sync_record_groups` share none with the user's, and a `create` outside the user's groups get `out_of_scope`. The server never writes such a record.
-4. A record is deleted on the server when it is soft-deleted, or when its row is gone and its last groups in `sync_record_groups` share one with the user's. An `update` of such a record gets `deleted_on_server`. A `delete` of it gets `applied` and writes nothing.
+4. A record is deleted on the server when it is soft-deleted in a table that does not sync `deleted_at` (see [Sync tables](#sync-tables)), or when its row is gone and its last groups in `sync_record_groups` share one with the user's. An `update` of such a record gets `deleted_on_server`. A `delete` of it gets `applied` and writes nothing.
 5. A `create` whose id already exists gets `validation`.
 6. Run the push pipes. A pipe can refuse the record with `business_rule`, change a pushed value, or pass the record on. A record refused by a pipe gets `server_fields` with the current value and version of each pushed field.
 7. Merge each field. See [Field merging](#field-merging).
@@ -176,7 +176,7 @@ GET /sync/bootstrap?groups=project:12&schema=3
 | `groups` | Optional. A comma-separated list of group keys. When it is absent, the server bootstraps all of the user's groups. The server streams only groups that the user holds and ignores the rest. |
 | `schema` | The schema version. |
 
-The server recomputes the user's groups first. It reads the cursor of the end line before it reads the first row, with the same rule as a pull. A row can then hold a write that is newer than the cursor, and the next pull sends that write again, which is harmless. The stream holds no soft-deleted records.
+The server recomputes the user's groups first. It reads the cursor of the end line before it reads the first row, with the same rule as a pull. A row can then hold a write that is newer than the cursor, and the next pull sends that write again, which is harmless. The stream holds no soft-deleted records, but for those of a table that syncs `deleted_at`.
 
 ### `POST /sync/load`
 
@@ -194,7 +194,7 @@ POST /sync/load?schema=3
 | `requests[].key` | An index key that the model declares, such as `pile_id`. Omit `key` and `value` to load a `Lazy` model in full. |
 | `requests[].value` | The value of the index key, a string or an integer. |
 
-The response streams in the same line format as a bootstrap. It holds the matching rows in the user's groups, after the pull pipes, with no soft-deleted records. A request for a table that is not synced, for an `Instant` model, for a key that the model does not declare, or for a `partial` or `on_request` model without a key, gets 422. The server checks the whole request before the first line, so a refused request never starts a stream.
+The response streams in the same line format as a bootstrap. It holds the matching rows in the user's groups, after the pull pipes, with no soft-deleted records but for those of a table that syncs `deleted_at`. A request for a table that is not synced, for an `Instant` model, for a key that the model does not declare, or for a `partial` or `on_request` model without a key, gets 422. The server checks the whole request before the first line, so a refused request never starts a stream.
 
 ### Streamed responses
 
@@ -394,7 +394,7 @@ A transaction that takes a version without a synced table, such as a change to a
 The shared functions live in [`sql/sync_tables.sql`](sql/sync_tables.sql).
 
 - `sync_log_change(table, record_id, op, groups, fields)` takes the lock, appends one `sync_changes` row, and sets each listed field's `sync_field_versions` row to the new version. It drops a null group and keeps a repeated group once. A row with no groups fails the commit.
-- `sync_log_update(table, record_id, was_deleted, is_deleted, old_groups, new_groups, fields)` logs an update. Setting `deleted_at` logs a `delete`. A table without `deleted_at` passes `false` for both flags. A moved row logs its old groups first, as described in Sync groups. An update that changes no synced field, no group, and not `deleted_at`, such as a touch of `updated_at`, logs nothing.
+- `sync_log_update(table, record_id, was_deleted, is_deleted, old_groups, new_groups, fields)` logs an update. Setting `deleted_at` logs a `delete`. A table without `deleted_at`, or one that syncs it as a field, passes `false` for both flags. A moved row logs its old groups first, as described in Sync groups. An update that changes no synced field, no group, and not `deleted_at`, such as a touch of `updated_at`, logs nothing.
 - `sync_refuse_truncate()` refuses `TRUNCATE` on a synced table, because `TRUNCATE` fires no row trigger.
 
 Each synced table gets two functions and two triggers, which a server generates from the model's synced fields and groups. For a `piles` table with groups `company:<company_id>` and `project:<project_id>`:
@@ -553,7 +553,7 @@ On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable uniq
 | `sync_devices` | Each registration of a device: its `device_no`, its user, its device id, and the token it is bound to. The newest row of a user's device is the device, and only it keeps the token. | `device_no`, never reused, an index on `user_id`, `device_id`, `device_no`, and unique `token_id` |
 | `sync_record_groups` | Each logged record's current groups, in a `text[]` column under a GIN index. `sync_log_change` keeps it current in the writing transaction, a deleted record keeps its last groups, and the prune never touches it. Installing a table's trigger fills it in for the rows already there. A bootstrap or a load reads a group's records from it instead of filtering the whole table, so its cost follows the rows it sends. | `table_name`, `record_id` |
 
-Each synced app table has a string or bigint `id` primary key and the triggers that the section The cursor never skips a change describes. A table with a nullable `deleted_at` timestamp soft-deletes its records. A table without one deletes its rows, and its trigger logs the `DELETE`. Either way the server tells `deleted_on_server` from `out_of_scope`, from the row or from the record's last groups in `sync_record_groups`.
+Each synced app table has a string or bigint `id` primary key and the triggers that the section The cursor never skips a change describes. A table with a nullable `deleted_at` timestamp soft-deletes its records. A table that also lists `deleted_at` among its synced fields keeps them as records instead. `deleted_at` is then a field like any other: the trigger logs setting it as an `update`, a pull, a bootstrap and a load send the row with it, and a push edits the row. A pushed `delete` sets `deleted_at`, and a `delete` of a record whose `deleted_at` is set gets `applied` and writes nothing. A table without `deleted_at` deletes its rows, and its trigger logs the `DELETE`. Either way the server tells `deleted_on_server` from `out_of_scope`, from the row or from the record's last groups in `sync_record_groups`.
 
 ## Enums
 
