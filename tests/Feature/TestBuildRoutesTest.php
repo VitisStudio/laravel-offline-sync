@@ -27,7 +27,7 @@ function seedingRouteStatuses(array $env): array
         }
 
         $statuses = [];
-        foreach (['reset', 'seed', 'await', 'release', 'groups', 'age', 'prune'] as $route) {
+        foreach (['reset', 'seed', 'await', 'release', 'device', 'groups', 'age', 'prune'] as $route) {
             $curl = curl_init("http://127.0.0.1:{$port}/_sync-test/{$route}");
             curl_setopt_array($curl, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => '{}', CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json'], CURLOPT_RETURNTRANSFER => true]);
             curl_exec($curl);

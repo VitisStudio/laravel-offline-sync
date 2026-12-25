@@ -14,7 +14,7 @@ pest()->extend(ClientTestCase::class)->in('Client');
 /** @return list<string> */
 function syncTableNames(): array
 {
-    return ['sync_changes', 'sync_commands', 'sync_field_versions', 'sync_mutations', 'sync_prunes', 'sync_record_groups', 'sync_user_groups'];
+    return ['sync_changes', 'sync_commands', 'sync_devices', 'sync_field_versions', 'sync_mutations', 'sync_prunes', 'sync_record_groups', 'sync_user_groups'];
 }
 
 /**
@@ -36,7 +36,7 @@ function emptyTables(): void
 {
     DB::unprepared(<<<'SQL'
         SET session_replication_role = replica;
-        TRUNCATE piles, installs, pile_photos, pile_checks, test_users, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes, sync_record_groups RESTART IDENTITY;
+        TRUNCATE piles, installs, pile_photos, pile_checks, crew_jobs, test_users, sync_devices, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes, sync_record_groups RESTART IDENTITY;
         SET session_replication_role = DEFAULT;
         SQL);
 }

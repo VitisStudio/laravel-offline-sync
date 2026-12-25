@@ -5,6 +5,7 @@ namespace VitisStudio\OfflineSync\Tests\Workbench;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use VitisStudio\OfflineSync\Tests\Fixtures\CrewJob;
 use VitisStudio\OfflineSync\Tests\Fixtures\PileCheck;
 use VitisStudio\OfflineSync\Tests\Fixtures\PilePhoto;
 
@@ -23,7 +24,7 @@ class TestBuildServiceProvider extends ServiceProvider
         }
 
         config([
-            'offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]], PilePhoto::class => ['push' => [AllowPush::class]], PileCheck::class => ['push' => [AllowPush::class]]],
+            'offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]], PilePhoto::class => ['push' => [AllowPush::class]], PileCheck::class => ['push' => [AllowPush::class]], CrewJob::class => ['push' => [AllowPush::class]]],
             'offline-sync.resolver' => GroupsFromUser::class,
             'offline-sync.commands' => ['pile.append_note' => AppendNote::class],
             'offline-sync.route.middleware' => ['auth:sync-test'],
@@ -46,6 +47,7 @@ class TestBuildServiceProvider extends ServiceProvider
         Route::post('_sync-test/seed', [TestBuildController::class, 'seed']);
         Route::post('_sync-test/await', [TestBuildController::class, 'await']);
         Route::post('_sync-test/release', [TestBuildController::class, 'release']);
+        Route::post('_sync-test/device', [TestBuildController::class, 'device']);
         Route::post('_sync-test/groups', [TestBuildController::class, 'groups']);
         Route::post('_sync-test/age', [TestBuildController::class, 'age']);
         Route::post('_sync-test/prune', [TestBuildController::class, 'prune']);

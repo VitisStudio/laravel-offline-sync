@@ -105,4 +105,14 @@ interface SyncDriver
     public function nudgeStore(): NudgeStore;
 
     public function commandStore(): CommandStore;
+
+    /**
+     * Stops the table's own integer keys below the first device block, KeyBlock::OFFICE_LAST, so
+     * an insert that takes its id from the database fails there instead of taking a device's id.
+     * Running it again changes nothing.
+     */
+    public function capKeys(SyncedTable $table): void;
+
+    /** Whether capKeys() has capped the table's keys. */
+    public function keysCapped(SyncedTable $table): bool;
 }

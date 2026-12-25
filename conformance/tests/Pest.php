@@ -100,3 +100,24 @@ function check(string $id, string $pileId, array $fields = []): array
 {
 	return ['table' => 'pile_checks', 'id' => $id, 'fields' => ['pile_id' => $pileId, ...$fields]];
 }
+
+/**
+ * A seed record of the `crew_jobs` fixture table, which has integer keys, in company 1 unless the fields say otherwise.
+ *
+ * @param array<string, mixed> $fields
+ * @return array{table: string, id: string, fields: array<string, mixed>}
+ */
+function job(int|string $id, array $fields = []): array
+{
+	return ['table' => 'crew_jobs', 'id' => (string) $id, 'fields' => ['company_id' => 1, ...$fields]];
+}
+
+/**
+ * A `create` change of a crew job.
+ *
+ * @return array<string, mixed>
+ */
+function newJob(int|string $id, string $name): array
+{
+	return ['table' => 'crew_jobs', 'id' => (string) $id, 'op' => 'create', 'fields' => ['company_id' => ['value' => 1], 'name' => ['value' => $name]]];
+}

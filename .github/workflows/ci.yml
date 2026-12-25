@@ -50,7 +50,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -1 -f protocol/sql/sync_tables.sql
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
+          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
 
   changes:
     runs-on: ubuntu-latest
@@ -129,7 +129,7 @@ jobs:
           php vendor/bin/testbench sync:install
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
+          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
 
   rust:
     needs: changes
@@ -186,7 +186,7 @@ jobs:
           DATABASE_URL=postgres://postgres:postgres@localhost:5432/sync_live cargo run --locked --example test_app -- migrate --force
           psql -d sync_live -c '\dt sync_*' -c '\df sync_*'
           count=$(psql -d sync_live -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 7 || { echo "expected 7 sync tables, found $count"; exit 1; }
+          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
 
       - name: Write from 10 tasks at once and check the versions
         env:
@@ -231,8 +231,8 @@ jobs:
       DB_MAX_CONNECTIONS: "20"
       XDEBUG_MODE: "off"
       SYNC_BASE_URL: http://127.0.0.1:8000
-      # The Rust test build has no synced table without deleted_at, and no groups that follow a parent, yet.
-      SYNC_WITHOUT: hard-deletes,parent-groups
+      # The Rust test build has no synced table without deleted_at, no groups that follow a parent, and no integer keys or devices, yet.
+      SYNC_WITHOUT: hard-deletes,parent-groups,integer-keys
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
@@ -348,7 +348,7 @@ jobs:
           mysql -h 127.0.0.1 -uroot -proot -e 'CREATE DATABASE protocol_ddl'
           mysql -h 127.0.0.1 -uroot -proot protocol_ddl < protocol/sql/mysql/sync_tables.sql
           count=$(mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'protocol_ddl' AND TABLE_NAME LIKE 'sync\_%'")
-          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
+          test "$count" -eq 9 || { echo "expected 9 sync tables, found $count"; exit 1; }
 
       - name: Install dependencies
         run: composer update --no-interaction --no-progress --prefer-dist
@@ -369,4 +369,4 @@ jobs:
           php vendor/bin/testbench db:wipe
           php vendor/bin/testbench sync:install
           count=$(mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'sync' AND TABLE_NAME LIKE 'sync\_%'")
-          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
+          test "$count" -eq 9 || { echo "expected 9 sync tables, found $count"; exit 1; }

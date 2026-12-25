@@ -138,6 +138,7 @@ async fn migrate_creates_the_sync_tables_exactly_as_the_protocol_sql_does() -> l
         [
             "sync_changes",
             "sync_commands",
+            "sync_devices",
             "sync_field_versions",
             "sync_mutations",
             "sync_prunes",
