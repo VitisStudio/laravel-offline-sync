@@ -9,6 +9,7 @@ use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Drivers\TriggerState;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Tests\Fixtures\Crew;
+use VitisStudio\OfflineSync\Tests\Fixtures\CrewJob;
 use VitisStudio\OfflineSync\Tests\Fixtures\Machine;
 use VitisStudio\OfflineSync\Tests\Fixtures\Pile;
 use VitisStudio\OfflineSync\Tests\Fixtures\PileCheck;
@@ -114,11 +115,21 @@ it('refuses a model that is not Syncable', function () {
         ->assertFailed();
 });
 
-it('refuses a table whose id is not a string', function () {
-    Schema::create('machines', fn (Blueprint $table) => $table->id());
+it('writes the trigger of a table with a bigint id, which logs the id as text', function () {
+    DB::unprepared(OfflineSync::driver()->dropTriggerSql(SyncedTable::of(new CrewJob)));
+
+    $this->artisan('make:sync-fields', ['model' => CrewJob::class])->assertSuccessful();
+    migrateGenerated();
+    $job = CrewJob::create(['company_id' => 3, 'name' => 'Dig']);
+
+    expect(loggedChanges())->toBe([['version' => 1, 'table' => 'crew_jobs', 'id' => (string) $job->id, 'op' => 'create', 'groups' => ['company:3']]]);
+});
+
+it('refuses a table whose id is neither a string nor a bigint', function () {
+    Schema::create('machines', fn (Blueprint $table) => $table->integer('id')->primary());
 
     $this->artisan('make:sync-fields', ['model' => Machine::class])
-        ->expectsOutputToContain('machines.id is int8')
+        ->expectsOutputToContain('machines.id is int4')
         ->assertFailed();
 
     expect(syncFieldMigrations())->toBe([]);

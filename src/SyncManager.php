@@ -6,6 +6,8 @@ use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Support\Facades\DB;
+use VitisStudio\OfflineSync\Devices\Device;
+use VitisStudio\OfflineSync\Devices\Devices;
 use VitisStudio\OfflineSync\Drivers\MySqlDriver;
 use VitisStudio\OfflineSync\Drivers\PostgresDriver;
 use VitisStudio\OfflineSync\Drivers\SyncDriver;
@@ -73,5 +75,11 @@ final class SyncManager
     public function groupsChanged(Authenticatable $user): void
     {
         DB::afterCommit(fn () => app(UserGroups::class)->refresh($user));
+    }
+
+    /** @see Devices::register() */
+    public function registerDevice(Authenticatable $user, string $device, int|string|null $token = null): Device
+    {
+        return app(Devices::class)->register($user, $device, $token);
     }
 }

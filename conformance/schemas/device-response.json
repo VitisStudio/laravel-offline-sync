@@ -1,0 +1,32 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/laravel-offline-sync/main/conformance/schemas/device-response.json",
+	"title": "POST /_sync-test/device response body",
+	"type": "object",
+	"properties": {
+		"device_no": {
+			"type": "integer",
+			"minimum": 0,
+			"maximum": 469762047
+		},
+		"first": {
+			"$ref": "#/$defs/blockId"
+		},
+		"last": {
+			"$ref": "#/$defs/blockId"
+		}
+	},
+	"required": [
+		"device_no",
+		"first",
+		"last"
+	],
+	"additionalProperties": false,
+	"$defs": {
+		"blockId": {
+			"type": "integer",
+			"minimum": 1125899906842624,
+			"maximum": 9007199254740991
+		}
+	}
+}

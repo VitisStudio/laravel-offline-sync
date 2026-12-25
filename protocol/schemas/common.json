@@ -82,6 +82,7 @@
 			"pattern": "^[a-z][a-z0-9_]*$"
 		},
 		"recordId": {
+			"description": "A ULID, or for a table with integer keys the key's decimal digits, such as \"42\". A device mints a new integer id from its own block, from 2^50 + device_no * 2^24.",
 			"type": "string",
 			"minLength": 1,
 			"maxLength": 255

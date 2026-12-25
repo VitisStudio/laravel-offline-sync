@@ -23,7 +23,7 @@ php vendor/bin/testbench migrate:fresh
 PHP_CLI_SERVER_WORKERS=4 php vendor/bin/testbench serve --port=8000 --no-reload
 ```
 
-A server that does not have a feature yet lists it in `SYNC_WITHOUT`, comma separated, and the scenarios that need it are skipped. The Rust test build lacks two for now: `hard-deletes`, a synced table without `deleted_at`, and `parent-groups`, children that move with their parent.
+A server that does not have a feature yet lists it in `SYNC_WITHOUT`, comma separated, and the scenarios that need it are skipped. The Rust test build lacks three for now: `hard-deletes`, a synced table without `deleted_at`, `parent-groups`, children that move with their parent, and `integer-keys`, a synced table with integer keys and the devices that mint them.
 
 `SYNC_BASE_URL` may hold a path, such as `http://127.0.0.1:8000/api`. The suite then calls `http://127.0.0.1:8000/api/sync/pull`.
 
@@ -41,7 +41,7 @@ The `Suite` workflow in [`.github/workflows/suite.yml`](../.github/workflows/sui
 
 ## Seeding contract
 
-A server's test build exposes seven routes that set up the data for a scenario. A production build must not expose them, and it answers each with 404.
+A server's test build exposes eight routes that set up the data for a scenario. A production build must not expose them, and it answers each with 404.
 
 The routes take no authentication. They take and return UTF-8 JSON with `Content-Type: application/json`, as the protocol's endpoints do. A request that breaks this contract gets 422 with a body that matches [`error-response.json`](../protocol/schemas/error-response.json).
 
@@ -51,7 +51,7 @@ The request has no body. The server returns the test build to its empty state.
 
 - It deletes every user and every token.
 - It deletes every row of each [fixture table](#fixture-tables).
-- It deletes every row of the seven sync tables.
+- It deletes every row of the eight sync tables, `sync_devices` included.
 - It restarts `sync_version_seq`, so that the next version is 1.
 - It forgets every hold. See [Held seeds](#held-seeds).
 
@@ -115,6 +115,10 @@ A scenario that needs a write to commit after a later write sends a seed with a 
 
 Other requests, seeds included, run while a seed is held. A held seed locks only the rows that it writes.
 
+### `POST /_sync-test/device`
+
+The request body matches [`schemas/device-request.json`](schemas/device-request.json), such as `{ "user": "alice", "device": "phone-a" }`. The server registers the device for the user, as an app does at sign-in, with no token. The response is 200 with a body that matches [`schemas/device-response.json`](schemas/device-response.json): the `device_no`, and the `first` and `last` id of its block. A push as that device creates `crew_jobs` records with ids from the block. An unknown user key gets 422.
+
 ### `POST /_sync-test/groups`
 
 The request body matches [`schemas/groups-request.json`](schemas/groups-request.json), such as `{ "user": "alice", "groups": ["project:2"] }`. From then on, the test build's group resolver returns these groups for the user, and the server adds `public` as before. The server records the change in `sync_user_groups` when it next recomputes the user's groups, at the start of a pull or a bootstrap. The response is 204. An unknown user key gets 422.
@@ -135,7 +139,7 @@ The test build serves schema version `1`. A request with any other `schema` gets
 
 ### Fixture tables
 
-The test build has three synced models, `piles`, `pile_photos` and `pile_checks`. Each row has a string `id` primary key, a ULID of 26 characters. `piles` and `pile_photos` have a nullable `deleted_at` timestamp, so a delete is a soft delete. `pile_checks` has none, so a delete removes the row.
+The test build has four synced models, `piles`, `pile_photos`, `pile_checks` and `crew_jobs`. A row of the first three has a string `id` primary key, a ULID of 26 characters. A `crew_jobs` row has a bigint key, sent as its decimal digits. `piles` and `pile_photos` have a nullable `deleted_at` timestamp, so a delete is a soft delete. `pile_checks` has none, so a delete removes the row.
 
 The `piles` table holds the piles.
 
@@ -173,6 +177,17 @@ The `pile_checks` table holds the checks of a pile. It has no `deleted_at`.
 - The groups of a check are the groups of its pile, as for a photo. A seed writes the pile before its checks. When a pile moves to another project, its checks move with it, so a pull lists them in the new project and drops them from the old one.
 - The load strategy is `instant`.
 - The model has the same push pipe as `piles`.
+
+The `crew_jobs` table holds a crew's jobs. It has integer keys and a nullable `deleted_at`.
+
+| Field | Type | Default | `FieldPolicy` |
+| --- | --- | --- | --- |
+| `company_id` | integer | none, required | `last_writer_wins` |
+| `name` | string or null | null | `last_writer_wins` |
+
+- The groups of a job are `company:<company_id>`.
+- The load strategy is `instant`.
+- The model has the same push pipe as `piles`. A pushed `create` takes an id only from the pushing device's block.
 
 ### Fixture command
 

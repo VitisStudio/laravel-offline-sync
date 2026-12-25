@@ -11,8 +11,8 @@ use VitisStudio\OfflineSync\Drivers\TriggerState;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 
 /**
- * protocol.md asks up to three things of a synced table: a string id primary key, which a
- * migration cannot safely retrofit, a nullable deleted_at when the model soft deletes, and the
+ * protocol.md asks up to three things of a synced table: a string or bigint id primary key, which
+ * a migration cannot safely retrofit, a nullable deleted_at when the model soft deletes, and the
  * trigger that logs every write to it. This command writes a migration that adds whichever of
  * the last two is missing or stale.
  */
@@ -24,6 +24,9 @@ class MakeSyncFieldsCommand extends Command
 
     /** Postgres types whose values reach PHP and the wire as strings. */
     private const array STRING_KEY_TYPES = ['varchar', 'bpchar', 'text', 'uuid'];
+
+    /** 64-bit integer types, on Postgres and MySQL, wide enough for the ids devices mint from their blocks. */
+    private const array INTEGER_KEY_TYPES = ['int8', 'bigint'];
 
     public function handle(): int
     {
@@ -39,8 +42,14 @@ class MakeSyncFieldsCommand extends Command
         $table = $model->getTable();
         $keyType = Schema::getColumnType($table, $model->getKeyName());
 
-        if (! in_array($keyType, self::STRING_KEY_TYPES)) {
-            $this->components->error("{$table}.{$model->getKeyName()} is {$keyType}. The protocol needs a string id, such as a ULID.");
+        if (! in_array($keyType, [...self::STRING_KEY_TYPES, ...self::INTEGER_KEY_TYPES])) {
+            $this->components->error("{$table}.{$model->getKeyName()} is {$keyType}. The protocol needs a string id, such as a ULID, or a bigint.");
+
+            return self::FAILURE;
+        }
+
+        if (in_array($keyType, self::INTEGER_KEY_TYPES) && $model->getKeyType() !== 'int') {
+            $this->components->error("{$table}.{$model->getKeyName()} is {$keyType}, but ".$model::class." has the key type {$model->getKeyType()}.");
 
             return self::FAILURE;
         }

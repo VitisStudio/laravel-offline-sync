@@ -113,6 +113,24 @@ final readonly class SyncClient
 		$this->expectNoContent($this->send('POST', '_sync-test/groups', body: $body), 'POST /_sync-test/groups');
 	}
 
+	/**
+	 * Registers a device for a seeded user, as the app does at sign-in.
+	 *
+	 * @return object{device_no: int, first: int, last: int} The device number and its block of ids.
+	 */
+	public function registerDevice(string $user, string $device): object
+	{
+		$body = ['user' => $user, 'device' => $device];
+		self::assertMatches('conformance/schemas/device-request.json', (object) $body, 'The device request');
+		$response = $this->send('POST', '_sync-test/device', body: $body, schema: 'conformance/schemas/device-response.json');
+
+		if ($response->status !== 200) {
+			throw new ProtocolViolation("POST /_sync-test/device answered {$response->status}, expected 200.");
+		}
+
+		return $response->data;
+	}
+
 	public function pull(string $token, int $cursor, int $schema = self::SCHEMA_VERSION): Response
 	{
 		$query = ['cursor' => (string) $cursor, 'schema' => (string) $schema];

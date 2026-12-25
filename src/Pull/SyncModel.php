@@ -5,6 +5,7 @@ namespace VitisStudio\OfflineSync\Pull;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
 use ReflectionClass;
+use VitisStudio\OfflineSync\Attributes\CommandOnly;
 use VitisStudio\OfflineSync\Attributes\SyncLoad;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Drivers\TriggerState;
@@ -42,6 +43,10 @@ final readonly class SyncModel
             return ["{$this->class} has no current sync trigger, so its writes do not reach sync_changes with their groups. Run make:sync-fields for it and migrate."];
         }
 
+        if (! $this->keysCapped()) {
+            return ["{$this->class} has integer keys that are not capped below the device id blocks, so the table's next id could be a device's. Run sync:install."];
+        }
+
         return [];
     }
 
@@ -62,9 +67,23 @@ final readonly class SyncModel
         return OfflineSync::driver($model->getConnectionName())->triggerState($table) === TriggerState::Current;
     }
 
+    /** Whether an integer-keyed model's own ids stop below the device id blocks. Runs after logsChanges(). */
+    private function keysCapped(): bool
+    {
+        $model = new $this->class;
+
+        return ! $this->integerKey() || OfflineSync::driver($model->getConnectionName())->keysCapped(SyncedTable::of($model));
+    }
+
     public function table(): string
     {
         return (new $this->class)->getTable();
+    }
+
+    /** Whether the model's key is an integer, which a device mints from its id block. */
+    public function integerKey(): bool
+    {
+        return (new $this->class)->getKeyType() === 'int';
     }
 
     /** @return list<string> */
@@ -76,12 +95,29 @@ final readonly class SyncModel
     /** The model's #[SyncLoad], from the nearest class that declares one, as a subclass inherits it. */
     public function load(): SyncLoad
     {
+        return $this->attribute(SyncLoad::class) ?? new SyncLoad(LoadStrategy::Instant);
+    }
+
+    /** Whether the model, or a class it extends, declares #[CommandOnly]. */
+    public function commandOnly(): bool
+    {
+        return $this->attribute(CommandOnly::class) !== null;
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param  class-string<T>  $attribute
+     * @return T|null
+     */
+    private function attribute(string $attribute): ?object
+    {
         for ($class = new ReflectionClass($this->class); $class !== false; $class = $class->getParentClass()) {
-            if ($attribute = $class->getAttributes(SyncLoad::class)[0] ?? null) {
-                return $attribute->newInstance();
+            if ($found = $class->getAttributes($attribute)[0] ?? null) {
+                return $found->newInstance();
             }
         }
 
-        return new SyncLoad(LoadStrategy::Instant);
+        return null;
     }
 }

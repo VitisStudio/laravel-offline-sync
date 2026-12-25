@@ -1,0 +1,21 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://raw.githubusercontent.com/VitisStudio/laravel-offline-sync/main/conformance/schemas/device-request.json",
+	"title": "POST /_sync-test/device request body",
+	"type": "object",
+	"properties": {
+		"user": {
+			"$ref": "seed-request.json#/$defs/userKey"
+		},
+		"device": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 255
+		}
+	},
+	"required": [
+		"user",
+		"device"
+	],
+	"additionalProperties": false
+}

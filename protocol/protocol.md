@@ -11,14 +11,14 @@ The format is modelled on the WatermelonDB sync format, but it is not compatible
 | Item | Rule |
 | --- | --- |
 | Encoding | Request and response bodies are UTF-8 JSON with `Content-Type: application/json`. Streamed responses use `Content-Type: application/x-ndjson`. |
-| Record id | A string of 1 to 255 characters. The client chooses the id of a record that it creates. Use a ULID. |
+| Record id | A string of 1 to 255 characters. The client chooses the id of a record that it creates. Use a ULID, or for a table with integer keys an id from the device's block. See [Integer keys](#integer-keys). |
 | Table name, field name | Lowercase ASCII that matches `^[a-z][a-z0-9_]*$`. A table name is the server's table name. |
 | Version | A non-negative JSON integer no greater than 2^53 - 1. All versions come from one global counter: the Postgres sequence `sync_version_seq`, or the one row of `sync_sequence` on MySQL. |
 | Cursor | A version. A client with cursor `N` has every change up to and including version `N` in its groups. A client that has never synced has cursor `0`. |
 | Group key | A non-empty string with no comma and no whitespace, by convention `<kind>:<id>`, such as `project:12`. |
 | Schema version | A positive integer that names the version of the app's synced models. Every request sends it as the `schema` query parameter. |
 | Auth | The app chooses the HTTP middleware that authenticates a request. Every request acts as one user. |
-| Device id | A string that the client generates once and keeps. A push sends it as `device`. |
+| Device id | A string that the client generates once and keeps. A push sends it as `device`. A device that registers is bound to the token it signs in with. |
 
 ### Status codes
 
@@ -27,6 +27,7 @@ A request fails as a whole only for the reasons in this table. A refused field, 
 | Status | Cause | Client action |
 | --- | --- | --- |
 | 401 | The request is not authenticated. | Pause sync until the user signs in. |
+| 403 | A push names a device other than the one its token is bound to. | Sign in again, which registers the device. |
 | 409 | The server does not support the `schema` version. | Stop sync until the app updates. |
 | 422 | The request does not match its schema, or a value is not a wire value of its enum. | Report a client bug. |
 | 5xx, timeout | Infrastructure error, such as a database outage. | Retry with backoff. |
@@ -150,12 +151,13 @@ The server writes every change, its `sync_changes` row, its `sync_field_versions
 The server handles each change in this order.
 
 1. Look up the change's record result key in `sync_mutations`. When the key exists, return the stored record result and write nothing. See [Resends](#resends).
-2. Load the record through the user's groups and the pull pipes, with `FOR UPDATE`. Include soft-deleted records. For a `create`, compute the groups of the pushed record. A record that exists but that the user cannot see, an `update` or `delete` of a record that never existed or whose last groups in `sync_record_groups` share none with the user's, and a `create` outside the user's groups get `out_of_scope`. The server never writes such a record.
-3. A record is deleted on the server when it is soft-deleted, or when its row is gone and its last groups in `sync_record_groups` share one with the user's. An `update` of such a record gets `deleted_on_server`. A `delete` of it gets `applied` and writes nothing.
-4. A `create` whose id already exists gets `validation`.
-5. Run the push pipes. A pipe can refuse the record with `business_rule`, change a pushed value, or pass the record on. A record refused by a pipe gets `server_fields` with the current value and version of each pushed field.
-6. Merge each field. See [Field merging](#field-merging).
-7. Persist the record, write one `sync_changes` row, update `sync_field_versions`, and store each outcome in `sync_mutations`.
+2. Refuse with `validation`, before reading the record, a `create` or `delete` of a command-only table, an id of an integer-keyed table that is not a decimal integer, and a `create` of an integer-keyed table whose id is not in the pushing device's block. See [Integer keys](#integer-keys).
+3. Load the record through the user's groups and the pull pipes, with `FOR UPDATE`. Include soft-deleted records. For a `create`, compute the groups of the pushed record. A record that exists but that the user cannot see, an `update` or `delete` of a record that never existed or whose last groups in `sync_record_groups` share none with the user's, and a `create` outside the user's groups get `out_of_scope`. The server never writes such a record.
+4. A record is deleted on the server when it is soft-deleted, or when its row is gone and its last groups in `sync_record_groups` share one with the user's. An `update` of such a record gets `deleted_on_server`. A `delete` of it gets `applied` and writes nothing.
+5. A `create` whose id already exists gets `validation`.
+6. Run the push pipes. A pipe can refuse the record with `business_rule`, change a pushed value, or pass the record on. A record refused by a pipe gets `server_fields` with the current value and version of each pushed field.
+7. Merge each field. See [Field merging](#field-merging).
+8. Persist the record, write one `sync_changes` row, update `sync_field_versions`, and store each outcome in `sync_mutations`.
 
 ### `GET /sync/bootstrap`
 
@@ -308,6 +310,21 @@ The server follows these rules for commands.
 | `refused` | `reason`, optional `message` | [`push-response.commands.json`](examples/push-response.commands.json) |
 
 A refused command has the reason `business_rule`, `validation`, `deleted_on_server`, or `out_of_scope`.
+
+## Integer keys
+
+A table can keep the integer keys of an existing app. Its ids are positive decimal integers, sent as strings like every record id, such as `"42"`. The ids below 2^50 belong to the server. Above them, each registered device owns a block of 2^24 ids, from which it mints the ids of the records it creates offline.
+
+| Rule | Detail |
+| --- | --- |
+| Registration | The app registers a device when it signs in, through `OfflineSync::registerDevice($user, $device, $token)`, and returns its `device_no`. A device that registers again gets a new `device_no`, never an earlier one. |
+| Block | Device `d` owns the ids from `2^50 + d * 2^24` to `2^50 + (d + 1) * 2^24 - 1`. Its counter of ids handed out never moves back. |
+| Last device | Registration refuses a `device_no` above 469,762,047, so every id stays below 2^53 and a JSON number holds it exactly. |
+| Server ids | The server's own ids stop at 2^50 - 1. On Postgres the key's sequence has that `MAXVALUE`. MySQL raises `AUTO_INCREMENT` past every id inserted, so the first minted id would move the table's next ids into device space. On MySQL a `BEFORE INSERT` trigger takes each id that an insert leaves out from a key table of its own, `<table>_sync_keys`, and refuses one past the cap. `sync:install` installs either for every integer-keyed synced model, and a pull or push fails closed while one lacks it. |
+| Pushed create | The id must lie in the block of the device that pushes it, or the change gets `validation`. |
+| Token | A device that registers with a token is bound to it. A push as that device with another token, or without one, and a push with that token as another device, fail with 403. |
+
+A table can also be command-only. Devices create and delete its records only through [commands](#commands), so a pushed `create` or `delete` of one of its records gets `validation`. A pushed `update` is merged as usual. `laravel-php` marks such a model with `#[CommandOnly]`.
 
 ## Sync groups
 
@@ -521,7 +538,7 @@ A server exports its synced tables and commands as one JSON document that matche
 
 The protocol fixes these tables, so every server creates the same ones. [`sql/sync_tables.sql`](sql/sync_tables.sql) holds the Postgres 16 DDL, and [`sql/mysql/sync_tables.sql`](sql/mysql/sync_tables.sql) the MySQL 8.0.17 DDL. Version 1 supports Postgres and MySQL 8.0.17 or later as the server database. MariaDB has no multi-valued index, so it is not supported.
 
-On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable unique `version`, and its groups in a JSON column under a multi-valued index. `sync_mutations` keys its outcome on one hashed column, because a MySQL unique index treats nulls as distinct. `sync_record_groups` holds its groups as JSON under a multi-valued index too. An eighth table, `sync_sequence`, holds the counter and is the sync lock. Key columns use `utf8mb4_bin`, so they compare byte for byte, as Postgres `text` does.
+On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable unique `version`, and its groups in a JSON column under a multi-valued index. `sync_mutations` keys its outcome on one hashed column, because a MySQL unique index treats nulls as distinct. `sync_record_groups` holds its groups as JSON under a multi-valued index too. A ninth table, `sync_sequence`, holds the counter and is the sync lock. Key columns use `utf8mb4_bin`, so they compare byte for byte, as Postgres `text` does.
 
 | Table | Holds | Key |
 | --- | --- | --- |
@@ -531,9 +548,10 @@ On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable uniq
 | `sync_commands` | Commands, their status, and their results. | `id`, and unique `device_id`, `seq` |
 | `sync_user_groups` | Each user's groups, with the version at which the user joined or left each group. | `user_id`, `group_key` |
 | `sync_prunes` | Each prune that deleted changes, with the highest version it deleted. The highest `pruned_through` is the watermark of the reset check. | `pruned_through` |
+| `sync_devices` | Each registered device: its `device_no`, its user, its device id, and the token it is bound to. | `device_no`, never reused, and unique `user_id`, `device_id` and unique `token_id` |
 | `sync_record_groups` | Each logged record's current groups, in a `text[]` column under a GIN index. `sync_log_change` keeps it current in the writing transaction, a deleted record keeps its last groups, and the prune never touches it. Installing a table's trigger fills it in for the rows already there. A bootstrap or a load reads a group's records from it instead of filtering the whole table, so its cost follows the rows it sends. | `table_name`, `record_id` |
 
-Each synced app table has a string `id` primary key and the triggers that the section The cursor never skips a change describes. A table with a nullable `deleted_at` timestamp soft-deletes its records. A table without one deletes its rows, and its trigger logs the `DELETE`. Either way the server tells `deleted_on_server` from `out_of_scope`, from the row or from the record's last groups in `sync_record_groups`.
+Each synced app table has a string or bigint `id` primary key and the triggers that the section The cursor never skips a change describes. A table with a nullable `deleted_at` timestamp soft-deletes its records. A table without one deletes its rows, and its trigger logs the `DELETE`. Either way the server tells `deleted_on_server` from `out_of_scope`, from the row or from the record's last groups in `sync_record_groups`.
 
 ## Enums
 

@@ -10,6 +10,7 @@ use VitisStudio\OfflineSync\SyncManager;
  * @method static mixed transaction(\Closure $callback, ?string $connection = null)
  * @method static void groupsChanged(\Illuminate\Contracts\Auth\Authenticatable $user)
  * @method static void written(?string $connection = null)
+ * @method static \VitisStudio\OfflineSync\Devices\Device registerDevice(\Illuminate\Contracts\Auth\Authenticatable $user, string $device, int|string|null $token = null)
  *
  * @see SyncManager
  */

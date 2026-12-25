@@ -9,6 +9,8 @@ use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use VitisStudio\OfflineSync\Commands\CommandRunner;
+use VitisStudio\OfflineSync\Devices\Device;
+use VitisStudio\OfflineSync\Devices\KeyBlock;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Enums\ChangeOperation;
 use VitisStudio\OfflineSync\Enums\FieldPolicy;
@@ -45,18 +47,19 @@ final class Pusher
 
     /**
      * @param  list<string>  $groups  The user's current groups.
+     * @param  ?Device  $device  The registered device that pushes, whose block a new integer id must lie in.
      * @return array{changes: list<array<string, mixed>>, commands: list<array<string, mixed>>} One result for each change and each command, in request order.
      */
-    public function push(Authenticatable $user, array $groups, SyncModels $models, PushRequest $push): array
+    public function push(Authenticatable $user, array $groups, SyncModels $models, PushRequest $push, ?Device $device): array
     {
-        return $this->store->transaction(function () use ($user, $groups, $models, $push) {
+        return $this->store->transaction(function () use ($user, $groups, $models, $push, $device) {
             $stored = $this->store->stored($this->keys($push->changes));
             [$rows, $existing, $gone, $versions] = $this->lock($user, $groups, $models, $push->changes);
             $drafts = [];
 
             foreach ($push->changes as $change) {
                 $draft = new ChangeDraft($change);
-                $drafts[] = $this->resolve($draft, $user, $groups, $models, $stored, $rows[$change->table][$change->id] ?? null, isset($existing[$change->table][$change->id]), isset($gone[$change->table][$change->id]), $versions[$change->table][$change->id] ?? []);
+                $drafts[] = $this->resolve($draft, $user, $groups, $models, $device, $stored, $rows[$change->table][$change->id] ?? null, isset($existing[$change->table][$change->id]), isset($gone[$change->table][$change->id]), $versions[$change->table][$change->id] ?? []);
             }
 
             $commands = $this->commands->run($user, $push->device, $push->commands);
@@ -108,6 +111,11 @@ final class Pusher
         $ids = $edits = [];
 
         foreach ($changes as $change) {
+            // An id that the table's key cannot hold is refused before any query reads it.
+            if (($model = $models->find($change->table)) !== null && $model->integerKey() && ! self::isIntegerId($change->id)) {
+                continue;
+            }
+
             $ids[$change->table][] = $change->id;
 
             if ($change->op !== ChangeOperation::Create) {
@@ -180,7 +188,7 @@ final class Pusher
      * @param  bool  $gone  Whether the row was deleted for good while it was in the user's groups.
      * @param  array<string, int>  $versions  The row's field versions.
      */
-    private function resolve(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModels $models, array $stored, ?Model $row, bool $existsElsewhere, bool $gone, array $versions): ChangeDraft
+    private function resolve(ChangeDraft $draft, Authenticatable $user, array $groups, SyncModels $models, ?Device $device, array $stored, ?Model $row, bool $existsElsewhere, bool $gone, array $versions): ChangeDraft
     {
         $change = $draft->change;
 
@@ -195,6 +203,12 @@ final class Pusher
             return $draft->refuse(RejectionReason::Validation, "{$change->table} is not a synced table.");
         }
 
+        $model = $models->forTable($change->table);
+
+        if ($message = self::keyRefusal($change, $model, $device)) {
+            return $draft->refuse(RejectionReason::Validation, $message);
+        }
+
         foreach (array_keys($change->fields) as $field) {
             if (isset($stored[$change->fieldKey($field)->id()])) {
                 $draft->fields[$field] = $stored[$change->fieldKey($field)->id()];
@@ -206,8 +220,6 @@ final class Pusher
         if ($change->fields !== [] && count($draft->storedFields) === count($change->fields)) {
             return $draft;
         }
-
-        $model = $models->forTable($change->table);
 
         return match ($change->op) {
             ChangeOperation::Delete => $this->delete($draft, $user, $model, $row, $gone),
@@ -466,6 +478,38 @@ final class Pusher
     private function values(array $fields, array $policies): array
     {
         return array_map(fn (PushedField $field) => $field->value, array_intersect_key($fields, $policies));
+    }
+
+    /**
+     * Why the change's id or operation is refused before its record is read: a command-only
+     * table takes no pushed create or delete, an integer key is a decimal integer, and a new
+     * integer id lies in the pushing device's block.
+     */
+    private static function keyRefusal(PushedChange $change, SyncModel $model, ?Device $device): ?string
+    {
+        if ($change->op !== ChangeOperation::Update && $model->commandOnly()) {
+            return "{$change->table} records are created and deleted only through commands.";
+        }
+
+        if (! $model->integerKey()) {
+            return null;
+        }
+
+        if (! self::isIntegerId($change->id)) {
+            return "A {$change->table} id is a decimal integer.";
+        }
+
+        if ($change->op === ChangeOperation::Create && ($device === null || ! KeyBlock::owns($device, $change->id))) {
+            return 'A new id must come from the id block of the device that pushes it.';
+        }
+
+        return null;
+    }
+
+    /** A positive decimal integer with no leading zero that fits in a bigint. */
+    private static function isIntegerId(string $id): bool
+    {
+        return preg_match('/^[1-9][0-9]{0,18}$/', $id) === 1 && (strlen($id) < 19 || strcmp($id, (string) PHP_INT_MAX) <= 0);
     }
 
     private static function trashed(Model $row): bool
