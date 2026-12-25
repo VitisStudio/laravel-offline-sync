@@ -4,13 +4,14 @@ namespace VitisStudio\OfflineSync\Push;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use VitisStudio\OfflineSync\Devices\Devices;
 use VitisStudio\OfflineSync\Groups\UserGroups;
 use VitisStudio\OfflineSync\Pull\SyncModels;
 
-/** POST /sync/push: each pushed change merged field by field, and each command run once, each with its outcome. */
+/** POST /sync/push: each pushed change merged field by field, and each command run once, each with its outcome, as the device its token is bound to. */
 final class PushController
 {
-    public function __invoke(Request $request, UserGroups $userGroups, Pusher $pusher): JsonResponse
+    public function __invoke(Request $request, UserGroups $userGroups, Pusher $pusher, Devices $devices): JsonResponse
     {
         $schema = $request->query('schema');
 
@@ -25,9 +26,10 @@ final class PushController
         $push = PushRequest::parse($request->getContent());
         $models = SyncModels::fromConfig();
         $user = $request->user();
+        $device = $devices->resolve($user, $push->device);
 
         return response()->json(
-            $pusher->push($user, $userGroups->refresh($user), $models, $push),
+            $pusher->push($user, $userGroups->refresh($user), $models, $push, $device),
             options: JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION,
         );
     }

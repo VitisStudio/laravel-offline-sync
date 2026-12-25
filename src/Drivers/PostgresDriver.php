@@ -5,8 +5,10 @@ namespace VitisStudio\OfflineSync\Drivers;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
+use LogicException;
 use VitisStudio\OfflineSync\Commands\CommandStore;
 use VitisStudio\OfflineSync\Commands\PostgresCommandStore;
+use VitisStudio\OfflineSync\Devices\KeyBlock;
 use VitisStudio\OfflineSync\Nudge\ChangeFeed;
 use VitisStudio\OfflineSync\Nudge\NudgeStore;
 use VitisStudio\OfflineSync\Nudge\PostgresChangeFeed;
@@ -39,7 +41,7 @@ final readonly class PostgresDriver implements SyncDriver
             DROP FUNCTION IF EXISTS sync_log_change(text, text, text, text[], text[]);
             DROP FUNCTION IF EXISTS sync_groups_compact(text[]);
             DROP FUNCTION IF EXISTS sync_refuse_truncate();
-            DROP TABLE IF EXISTS sync_record_groups, sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
+            DROP TABLE IF EXISTS sync_devices, sync_record_groups, sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes;
             DROP FUNCTION IF EXISTS sync_commands_sync_log();
             DROP FUNCTION IF EXISTS sync_user_groups_notify();
             SQL;
@@ -276,6 +278,23 @@ final readonly class PostgresDriver implements SyncDriver
     public function commandStore(): CommandStore
     {
         return new PostgresCommandStore;
+    }
+
+    /** The key's sequence gets a MAXVALUE, so nextval fails past it. A sequence already past it fails the ALTER. */
+    public function capKeys(SyncedTable $table): void
+    {
+        $sequence = $this->db->scalar('SELECT pg_get_serial_sequence(?, ?)', [self::identifier($table->table), $table->key])
+            ?? throw new LogicException("{$table->table}.{$table->key} takes its default from no sequence, so its keys cannot be capped.");
+
+        $this->db->statement("ALTER SEQUENCE {$sequence} MAXVALUE ".KeyBlock::OFFICE_LAST);
+    }
+
+    public function keysCapped(SyncedTable $table): bool
+    {
+        return $this->db->scalar(
+            'SELECT seqmax <= ? FROM pg_sequence WHERE seqrelid = pg_get_serial_sequence(?, ?)::regclass',
+            [KeyBlock::OFFICE_LAST, self::identifier($table->table), $table->key],
+        ) === true;
     }
 
     /**

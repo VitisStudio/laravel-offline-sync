@@ -16,6 +16,7 @@ use Symfony\Component\Console\Output\NullOutput;
 use VitisStudio\OfflineSync\Console\PruneCommand;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
+use VitisStudio\OfflineSync\Tests\Fixtures\CrewJob;
 use VitisStudio\OfflineSync\Tests\Fixtures\PileCheck;
 use VitisStudio\OfflineSync\Tests\Fixtures\PilePhoto;
 
@@ -32,13 +33,13 @@ class TestBuildController
         // MySQL has no TRUNCATE trigger, and its versions come from sync_sequence.
         DB::unprepared(DB::getDriverName() === 'mysql'
             ? <<<'SQL'
-                TRUNCATE test_users; TRUNCATE piles; TRUNCATE pile_photos; TRUNCATE pile_checks; TRUNCATE sync_changes; TRUNCATE sync_field_versions;
-                TRUNCATE sync_mutations; TRUNCATE sync_commands; TRUNCATE sync_user_groups; TRUNCATE sync_record_groups; TRUNCATE sync_prunes;
+                TRUNCATE test_users; TRUNCATE piles; TRUNCATE pile_photos; TRUNCATE pile_checks; TRUNCATE crew_jobs; TRUNCATE sync_changes; TRUNCATE sync_field_versions;
+                TRUNCATE sync_mutations; TRUNCATE sync_commands; TRUNCATE sync_user_groups; TRUNCATE sync_record_groups; TRUNCATE sync_prunes; TRUNCATE sync_devices;
                 UPDATE sync_sequence SET version = 0;
                 SQL
             : <<<'SQL'
                 SET session_replication_role = replica;
-                TRUNCATE test_users, piles, pile_photos, pile_checks, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes RESTART IDENTITY;
+                TRUNCATE test_users, piles, pile_photos, pile_checks, crew_jobs, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_record_groups, sync_prunes, sync_devices RESTART IDENTITY;
                 SET session_replication_role = DEFAULT;
                 SQL);
 
@@ -96,6 +97,20 @@ class TestBuildController
         }
 
         return response()->noContent();
+    }
+
+    public function device(Request $request): JsonResponse
+    {
+        $user = User::where('key', $request->json('user'))->first();
+        $device = $request->json('device');
+
+        if ($user === null || ! is_string($device) || $device === '') {
+            return response()->json(['message' => 'The request needs a seeded user key and a device id.'], 422);
+        }
+
+        $registered = OfflineSync::registerDevice($user, $device);
+
+        return response()->json(['device_no' => $registered->number, 'first' => $registered->block()->first, 'last' => $registered->block()->last]);
     }
 
     public function groups(Request $request): Response|JsonResponse
@@ -156,7 +171,7 @@ class TestBuildController
             $users[$user['key']] = ['id' => (string) $created->id, 'token' => $created->api_token];
         }
 
-        $tables = ['piles' => ConformancePile::class, 'pile_photos' => PilePhoto::class, 'pile_checks' => PileCheck::class];
+        $tables = ['piles' => ConformancePile::class, 'pile_photos' => PilePhoto::class, 'pile_checks' => PileCheck::class, 'crew_jobs' => CrewJob::class];
 
         foreach ($seed['records'] ?? [] as $record) {
             $class = $tables[$record['table']] ?? throw new InvalidArgumentException("{$record['table']} is not a fixture table.");

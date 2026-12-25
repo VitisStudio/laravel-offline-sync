@@ -13,7 +13,7 @@ composer require vitisstudio/laravel-offline-sync
 php artisan sync:install
 ```
 
-`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the sync tables that `protocol/sql/sync_tables.sql` defines for Postgres, or `protocol/sql/mysql/sync_tables.sql` for MySQL. Running it again changes nothing. On a connection that is neither, on MariaDB, or on MySQL before 8.0.17, it stops with `UnsupportedDatabase` before it creates anything.
+`sync:install` publishes `config/offline-sync.php` and runs the migrations, which create the sync tables that `protocol/sql/sync_tables.sql` defines for Postgres, or `protocol/sql/mysql/sync_tables.sql` for MySQL. It also caps the keys of every integer-keyed synced model below the device id blocks, which [protocol.md](protocol/protocol.md#integer-keys) describes, so run it again after adding one. Running it again changes nothing else. On a connection that is neither, on MariaDB, or on MySQL before 8.0.17, it stops with `UnsupportedDatabase` before it creates anything.
 
 ### In a client app
 

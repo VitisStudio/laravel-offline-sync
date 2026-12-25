@@ -6,6 +6,7 @@ use Closure;
 use Illuminate\Database\Connection;
 use VitisStudio\OfflineSync\Commands\CommandStore;
 use VitisStudio\OfflineSync\Commands\MySqlCommandStore;
+use VitisStudio\OfflineSync\Devices\KeyBlock;
 use VitisStudio\OfflineSync\Nudge\ChangeFeed;
 use VitisStudio\OfflineSync\Nudge\MySqlChangeFeed;
 use VitisStudio\OfflineSync\Nudge\MySqlNudgeStore;
@@ -42,7 +43,7 @@ final readonly class MySqlDriver implements SyncDriver
             DROP PROCEDURE IF EXISTS sync_log_update;
             DROP PROCEDURE IF EXISTS sync_log_change;
             DROP PROCEDURE IF EXISTS sync_compact;
-            DROP TABLE IF EXISTS sync_record_groups, sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes, sync_sequence;
+            DROP TABLE IF EXISTS sync_devices, sync_record_groups, sync_prunes, sync_user_groups, sync_commands, sync_mutations, sync_field_versions, sync_changes, sync_sequence;
             SQL;
     }
 
@@ -283,6 +284,41 @@ final readonly class MySqlDriver implements SyncDriver
         return new MySqlCommandStore;
     }
 
+    /**
+     * AUTO_INCREMENT has no maximum, and InnoDB moves it past every id inserted, so the first id a
+     * device mints would move the table's next ids into device space. A trigger instead takes
+     * each id the insert leaves out from the AUTO_INCREMENT of a key table of its own, which only
+     * the table's own ids reach, and refuses one past the cap. An id the app gives below the cap
+     * moves that counter as AUTO_INCREMENT would. The table stays locked while the trigger is
+     * replaced, and the counter starts past the table's highest own id.
+     */
+    public function capKeys(SyncedTable $table): void
+    {
+        $qualified = self::identifier($table->table);
+        $keys = self::identifier($table->table.'_sync_keys');
+        $key = self::identifier($table->key);
+        $trigger = self::identifier($table->table.'_sync_key');
+        $last = KeyBlock::OFFICE_LAST;
+
+        $this->db->unprepared(<<<SQL
+            CREATE TABLE IF NOT EXISTS {$keys} (id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY) ENGINE = InnoDB;
+            LOCK TABLES {$qualified} WRITE, {$keys} WRITE;
+            DROP TRIGGER IF EXISTS {$trigger};
+            CREATE TRIGGER {$trigger} BEFORE INSERT ON {$qualified} FOR EACH ROW {$this->keyTriggerBody($table)};
+            INSERT INTO {$keys} (id) SELECT max({$key}) FROM {$qualified} WHERE {$key} <= {$last} HAVING max({$key}) IS NOT NULL;
+            DELETE FROM {$keys};
+            UNLOCK TABLES;
+            SQL);
+    }
+
+    public function keysCapped(SyncedTable $table): bool
+    {
+        return $this->db->scalar(
+            "SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = ? AND TRIGGER_NAME = ? AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'INSERT'",
+            [$table->table, $table->table.'_sync_key'],
+        ) === $this->keyTriggerBody($table);
+    }
+
     public function written(): void
     {
         $this->stamper()->afterCommit();
@@ -481,6 +517,31 @@ final readonly class MySqlDriver implements SyncDriver
 
         // MySQL keeps the statement separator that followed the body in a multi-statement batch.
         return $routine === null ? null : "({$routine->parameters})\n".rtrim($routine->body, ';');
+    }
+
+    private function keyTriggerBody(SyncedTable $table): string
+    {
+        $keys = self::identifier($table->table.'_sync_keys');
+        $key = 'NEW.'.self::identifier($table->key);
+        $last = KeyBlock::OFFICE_LAST;
+        $message = self::literal("sync: {$table->table} has no id left at or below {$last}");
+
+        return <<<SQL
+            BEGIN
+            	IF {$key} IS NULL OR {$key} = 0 THEN
+            		INSERT INTO {$keys} () VALUES ();
+            		SET {$key} = LAST_INSERT_ID();
+            		DELETE FROM {$keys} WHERE id = {$key};
+
+            		IF {$key} > {$last} THEN
+            			SIGNAL SQLSTATE '22003' SET MESSAGE_TEXT = {$message};
+            		END IF;
+            	ELSEIF {$key} <= {$last} THEN
+            		INSERT IGNORE INTO {$keys} (id) VALUES ({$key});
+            		DELETE FROM {$keys} WHERE id = {$key};
+            	END IF;
+            END
+            SQL;
     }
 
     /** @return array<string, object{EVENT_MANIPULATION: string, ACTION_TIMING: string, ACTION_STATEMENT: string}> */

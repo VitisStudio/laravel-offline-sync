@@ -97,6 +97,18 @@ CREATE TABLE sync_prunes (
 	pruned_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- One row for each device a user registered, which mints the ids of the records it creates from
+-- its own block of integer keys. A device number is never handed out twice, so a device that
+-- registers again gets a new block. token_id names the token the device signs in with, if any.
+CREATE TABLE sync_devices (
+	device_no bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id text NOT NULL,
+	device_id text NOT NULL,
+	token_id text UNIQUE,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	UNIQUE (user_id, device_id)
+);
+
 -- A list of groups without its nulls, keeping a repeated group once, in first-seen order.
 CREATE OR REPLACE FUNCTION sync_groups_compact(p_groups text[])
 RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
