@@ -12,6 +12,8 @@ use VitisStudio\OfflineSync\Facades\OfflineSync;
  * Makes a model synced. The model declares `protected array $sync`, mapping each synced field
  * to a FieldPolicy case, and `protected array $syncGroups`, which `make:sync-fields` compiles
  * into the table's trigger. The trigger logs every write to the table, however it is made.
+ * A group written `'job' => ['days', 'day_id', 'job_id']` reads `job_id` from the `days` row
+ * whose `id` is `day_id`, and the row moves with its parent when that column changes.
  * A model that also uses SoftDeletes syncs its soft deletes, and any other model its hard deletes.
  */
 trait Syncable

@@ -97,8 +97,19 @@ CREATE TABLE sync_prunes (
 	pruned_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- A list of groups without its nulls, keeping a repeated group once, in first-seen order.
+CREATE OR REPLACE FUNCTION sync_groups_compact(p_groups text[])
+RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+	SELECT ARRAY(
+		SELECT g FROM unnest(p_groups) WITH ORDINALITY AS u (g, n)
+		WHERE g IS NOT NULL GROUP BY g ORDER BY min(n)
+	)
+$$;
+
 -- Appends one change to the version log, gives each field in p_fields the change's version, and
 -- keeps the change's groups as the record's current ones in sync_record_groups.
+-- A delete also logs under the record's stored groups: the clients that hold the record hold it
+-- under those, and a group read from a parent row computes empty once a cascade deleted the parent.
 -- A synced table's trigger calls it at commit. The lock comes before nextval, so versions are
 -- handed out in commit order. A null group is dropped, and a repeated one is kept once.
 -- The notify reaches listeners only once the transaction commits, never on a rollback. Its payload
@@ -107,12 +118,13 @@ CREATE TABLE sync_prunes (
 CREATE OR REPLACE FUNCTION sync_log_change(p_table text, p_record_id text, p_op text, p_groups text[], p_fields text[])
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
-	v_groups text[] := ARRAY(
-		SELECT g FROM unnest(p_groups) WITH ORDINALITY AS u (g, n)
-		WHERE g IS NOT NULL GROUP BY g ORDER BY min(n)
-	);
+	v_groups text[] := sync_groups_compact(p_groups);
 	v_version bigint;
 BEGIN
+	IF p_op = 'delete' THEN
+		v_groups := sync_groups_compact(v_groups || (SELECT groups FROM sync_record_groups WHERE table_name = p_table AND record_id = p_record_id));
+	END IF;
+
 	IF cardinality(v_groups) = 0 THEN
 		RAISE EXCEPTION 'sync: % row % has no sync groups', p_table, p_record_id USING ERRCODE = 'check_violation';
 	END IF;
@@ -141,17 +153,24 @@ $$;
 -- one with its new groups, which carries the change and leaves the row's newest groups current.
 -- An update that changes no synced field, no group and not deleted_at, such as a touch of
 -- updated_at, logs nothing.
+-- The old groups are the record's stored ones, which the clients hold it under, and p_old_groups
+-- only for a record that has none. A group read from a parent row computes the same for OLD and
+-- NEW at commit, so only the stored groups show that the row moved.
 CREATE OR REPLACE FUNCTION sync_log_update(p_table text, p_record_id text, p_was_deleted boolean, p_is_deleted boolean, p_old_groups text[], p_new_groups text[], p_fields text[])
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
-	v_moved boolean := p_old_groups IS DISTINCT FROM p_new_groups;
+	v_old_groups text[] := coalesce(
+		(SELECT groups FROM sync_record_groups WHERE table_name = p_table AND record_id = p_record_id),
+		sync_groups_compact(p_old_groups)
+	);
+	v_moved boolean := v_old_groups IS DISTINCT FROM sync_groups_compact(p_new_groups);
 BEGIN
 	IF cardinality(p_fields) = 0 AND p_was_deleted = p_is_deleted AND NOT v_moved THEN
 		RETURN;
 	END IF;
 
 	IF v_moved THEN
-		PERFORM sync_log_change(p_table, p_record_id, 'update', p_old_groups, '{}');
+		PERFORM sync_log_change(p_table, p_record_id, 'update', v_old_groups, '{}');
 	END IF;
 
 	PERFORM sync_log_change(

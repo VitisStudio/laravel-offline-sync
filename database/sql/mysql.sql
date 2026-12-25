@@ -138,7 +138,9 @@ END$$
 -- Appends one unnumbered change to the version log, with the fields it changed. The stamper gives
 -- it a version once it has committed. A null group is dropped, and a repeated one is kept once.
 -- A row with no groups fails the write. @offline_sync_push is set only by a push handler, which
--- reads its own versions back by it.
+-- reads its own versions back by it. A delete also logs under the record's stored groups: the
+-- clients that hold the record hold it under those, and a group read from a parent row computes
+-- empty once the parent is gone.
 DROP PROCEDURE IF EXISTS sync_log_change$$
 CREATE PROCEDURE sync_log_change(IN p_table varchar(64), IN p_record_id varchar(255), IN p_op varchar(6), IN p_groups json, IN p_fields json)
 BEGIN
@@ -146,7 +148,12 @@ BEGIN
 	DECLARE v_fields json;
 	DECLARE v_message varchar(255);
 
-	CALL sync_compact(p_groups, v_groups);
+	IF p_op = 'delete' THEN
+		CALL sync_compact(JSON_MERGE_PRESERVE(p_groups, coalesce((SELECT `groups` FROM sync_record_groups WHERE table_name = p_table COLLATE utf8mb4_bin AND record_id = p_record_id COLLATE utf8mb4_bin), JSON_ARRAY())), v_groups);
+	ELSE
+		CALL sync_compact(p_groups, v_groups);
+	END IF;
+
 	CALL sync_compact(p_fields, v_fields);
 
 	IF JSON_LENGTH(v_groups) = 0 THEN
@@ -167,20 +174,30 @@ END$$
 -- one with its new groups, which carries the change and leaves the row's newest groups current.
 -- An update that changes no synced field, no group and not deleted_at, such as a touch of
 -- updated_at, logs nothing.
+-- The old groups are the record's stored ones, which the clients hold it under, and p_old_groups
+-- only for a record that has none, so a row whose parent moved it shows the move.
 DROP PROCEDURE IF EXISTS sync_log_update$$
 CREATE PROCEDURE sync_log_update(IN p_table varchar(64), IN p_record_id varchar(255), IN p_was_deleted boolean, IN p_is_deleted boolean, IN p_old_groups json, IN p_new_groups json, IN p_fields json)
 body: BEGIN
 	DECLARE v_fields json;
-	DECLARE v_moved boolean DEFAULT NOT (p_old_groups <=> p_new_groups);
+	DECLARE v_old_groups json DEFAULT (SELECT `groups` FROM sync_record_groups WHERE table_name = p_table COLLATE utf8mb4_bin AND record_id = p_record_id COLLATE utf8mb4_bin);
+	DECLARE v_new_groups json;
+	DECLARE v_moved boolean;
 
+	IF v_old_groups IS NULL THEN
+		CALL sync_compact(p_old_groups, v_old_groups);
+	END IF;
+
+	CALL sync_compact(p_new_groups, v_new_groups);
 	CALL sync_compact(p_fields, v_fields);
+	SET v_moved = NOT (v_old_groups <=> v_new_groups);
 
 	IF JSON_LENGTH(v_fields) = 0 AND p_was_deleted = p_is_deleted AND NOT v_moved THEN
 		LEAVE body;
 	END IF;
 
 	IF v_moved THEN
-		CALL sync_log_change(p_table, p_record_id, 'update', p_old_groups, JSON_ARRAY());
+		CALL sync_log_change(p_table, p_record_id, 'update', v_old_groups, JSON_ARRAY());
 	END IF;
 
 	CALL sync_log_change(

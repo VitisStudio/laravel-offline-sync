@@ -146,13 +146,18 @@ async fn migrate_creates_the_sync_tables_exactly_as_the_protocol_sql_does() -> l
         ]
     );
     let functions = names(&actual, "functions", "name");
-    for function in ["sync_log_change", "sync_log_update", "sync_refuse_truncate"] {
+    for function in [
+        "sync_groups_compact",
+        "sync_log_change",
+        "sync_log_update",
+        "sync_refuse_truncate",
+    ] {
         assert!(
             functions.iter().any(|name| name == function),
             "{function} is missing from {functions:?}"
         );
     }
-    assert_eq!(functions.len(), 5, "{functions:?}");
+    assert_eq!(functions.len(), 6, "{functions:?}");
     for (kind, _) in SHAPE {
         assert_eq!(
             actual[kind], expected[kind],

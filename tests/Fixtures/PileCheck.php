@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use VitisStudio\OfflineSync\Concerns\Syncable;
 use VitisStudio\OfflineSync\Enums\FieldPolicy;
 
-/** A check of a pile, which has no deleted_at, so a delete removes its row for good. */
+/** A check of a pile, which has no deleted_at, so a delete removes its row for good. Its groups follow its pile. */
 class PileCheck extends Model
 {
     use HasUlids;
@@ -26,9 +26,9 @@ class PileCheck extends Model
         'result' => FieldPolicy::LastWriterWins,
     ];
 
-    /** @var array<string, string> */
+    /** @var array<string, array{string, string, string}> */
     protected array $syncGroups = [
-        'company' => '(SELECT company_id FROM piles WHERE id = NEW.pile_id)',
-        'project' => '(SELECT project_id FROM piles WHERE id = NEW.pile_id)',
+        'company' => ['piles', 'pile_id', 'company_id'],
+        'project' => ['piles', 'pile_id', 'project_id'],
     ];
 }
