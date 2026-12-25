@@ -41,7 +41,7 @@ function startWriter(int $company, string $mode): array
     $process = new Process([PHP_BINARY, dirname(__DIR__).'/Support/write-pile.php', (string) $company, $mode]);
     $process->setInput($input)->setTimeout(60)->start();
     WriterProcesses::$started[] = $process;
-    $process->waitUntil(fn () => str_contains($process->getOutput(), "ready\n") || ! $process->isRunning());
+    waitUntilReady($process);
     $input->write("go\n");
 
     return ['process' => $process, 'input' => $input];

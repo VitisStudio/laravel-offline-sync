@@ -53,7 +53,7 @@ function mySqlWriter(string $id, string $notes): array
     $input = new InputStream;
     $writer = new Process([PHP_BINARY, dirname(__DIR__).'/Support/update-pile.php', $id, $notes]);
     $writer->setInput($input)->setTimeout(60)->start();
-    $writer->waitUntil(fn () => str_contains($writer->getOutput(), "ready\n"));
+    waitUntilReady($writer);
 
     return [$writer, $input];
 }

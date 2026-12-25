@@ -72,8 +72,7 @@ function runWriters(int $writers, int $saves, ?Closure $whileRunning = null): ar
     }
 
     foreach ($processes as [$process]) {
-        $process->waitUntil(fn () => str_contains($process->getOutput(), "ready\n"));
-        expect($process->getOutput())->toContain("ready\n", $process->getErrorOutput());
+        waitUntilReady($process);
     }
 
     $started = hrtime(true);
@@ -90,9 +89,7 @@ function runWriters(int $writers, int $saves, ?Closure $whileRunning = null): ar
     $failed = 0;
 
     foreach ($processes as [$process]) {
-        $process->wait();
-        expect($process->isSuccessful())->toBeTrue($process->getErrorOutput());
-        $failed += preg_match('/failed (\d+)/', $process->getOutput(), $match) ? (int) $match[1] : $saves;
+        $failed += failedSaves($process);
     }
 
     return ['seconds' => (hrtime(true) - $started) / 1e9, 'failed' => $failed];

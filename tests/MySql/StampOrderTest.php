@@ -27,8 +27,7 @@ function watchTenStampingWriters(): array
     }
 
     foreach ($processes as [$process]) {
-        $process->waitUntil(fn () => str_contains($process->getOutput(), "ready\n"));
-        expect($process->getOutput())->toContain("ready\n", $process->getErrorOutput());
+        waitUntilReady($process);
     }
 
     $started = hrtime(true);
@@ -49,9 +48,7 @@ function watchTenStampingWriters(): array
     $failed = 0;
 
     foreach ($processes as [$process]) {
-        $process->wait();
-        expect($process->isSuccessful())->toBeTrue($process->getErrorOutput());
-        $failed += preg_match('/failed (\d+)/', $process->getOutput(), $match) ? (int) $match[1] : 100;
+        $failed += failedSaves($process);
     }
 
     $seconds = (hrtime(true) - $started) / 1e9;
