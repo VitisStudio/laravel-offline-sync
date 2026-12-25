@@ -4,7 +4,7 @@ namespace VitisStudio\OfflineSync\Push;
 
 use VitisStudio\OfflineSync\Enums\ChangeOperation;
 
-/** The key that sync_mutations stores an outcome under, so that a resend finds it. */
+/** The key that sync_mutations stores an outcome under, with the pushing user, so that the same user's resend finds it. */
 final readonly class OutcomeKey
 {
     public function __construct(

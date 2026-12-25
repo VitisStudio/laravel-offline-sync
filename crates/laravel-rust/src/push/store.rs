@@ -50,9 +50,11 @@ pub(crate) fn key_id(key: &OutcomeKey) -> String {
     .to_string()
 }
 
-/// The stored result of each key that `sync_mutations` holds, by [`key_id`].
+/// The stored result of each key that `sync_mutations` holds for this user, by [`key_id`].
+/// Another user's outcome under the same key is never returned.
 pub(crate) async fn stored(
     keys: &[OutcomeKey],
+    user_id: &str,
 ) -> laravel::Result<HashMap<String, Map<String, Value>>> {
     let wanted: HashSet<String> = keys.iter().map(key_id).collect();
     let mut ids: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -72,7 +74,7 @@ pub(crate) async fn stored(
         for chunk in records.chunks(CHUNK) {
             let chunk = text_array(chunk);
             let rows = db::query!(
-                "SELECT record_id, op, field, base, value_hash, result::text AS result FROM sync_mutations WHERE table_name = {table} AND record_id = ANY({chunk}::text[])"
+                "SELECT record_id, op, field, base, value_hash, result::text AS result FROM sync_mutations WHERE table_name = {table} AND record_id = ANY({chunk}::text[]) AND user_id = {user_id}"
             )
             .select()
             .await?;

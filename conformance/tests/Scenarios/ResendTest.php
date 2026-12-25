@@ -70,3 +70,28 @@ it('answers a resend after a lost response with the stored outcome, and does not
 		->and($after->data->cursor)->toBe($before->data->cursor)
 		->and(row($before, id(1))->notes)->toBe('Redriven');
 });
+
+it('answers a stored outcome only to the user who pushed it', function () {
+	$sync = server();
+	$users = $sync->seed([
+		'users' => [['key' => 'alice', 'groups' => ['company:1']], ['key' => 'carol', 'groups' => ['company:2']]],
+		'records' => [pile(id(1), ['notes' => 'Driven']), pile(id(2), ['notes' => 'Driven'])],
+	])->users;
+	$pull = $sync->pull($users->alice->token, cursor: 0);
+	$first = [edit(id(1), ['notes' => ['Refusal at 28 ft', version(row($pull, id(1)), 'notes')]])];
+	$second = [edit(id(2), ['notes' => ['Refusal at 28 ft', version(row($pull, id(2)), 'notes')]])];
+
+	// Carol cannot see either pile. Her refusal must not answer alice, and alice's result must not answer carol.
+	$carolFirst = $sync->push($users->carol->token, $first);
+	$aliceAfter = $sync->push($users->alice->token, $first);
+	$aliceFirst = $sync->push($users->alice->token, $second);
+	$carolAfter = $sync->push($users->carol->token, $second);
+
+	expect($carolFirst->data->changes[0]->reason)->toBe('out_of_scope')
+		->and($aliceAfter->data->changes[0]->fields->notes->outcome)->toBe('applied')
+		->and($aliceFirst->data->changes[0]->fields->notes->outcome)->toBe('applied')
+		->and($carolAfter->data->changes[0]->outcome)->toBe('rejected')
+		->and($carolAfter->data->changes[0]->reason)->toBe('out_of_scope')
+		->and($carolAfter->data->changes[0])->not->toHaveProperty('fields')
+		->and(row($sync->pull($users->alice->token, cursor: 0), id(1))->notes)->toBe('Refusal at 28 ft');
+});
