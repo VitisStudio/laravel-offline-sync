@@ -418,7 +418,7 @@ it('reports its own version when a writer waiting on the same row commits right 
     $input = new InputStream;
     $writer = new Process([PHP_BINARY, dirname(__DIR__).'/Support/update-pile.php', $pile->id, 'Writer']);
     $writer->setInput($input)->setTimeout(60)->start();
-    $writer->waitUntil(fn () => str_contains($writer->getOutput(), "ready\n"));
+    waitUntilReady($writer);
 
     // While the push holds the row, the writer's update starts and waits on the row lock, so it
     // commits the moment the push commits, with the very next version.

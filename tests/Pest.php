@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
+use Symfony\Component\Process\Process;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Tests\ClientTestCase;
 use VitisStudio\OfflineSync\Tests\TestCase;
@@ -114,4 +115,38 @@ function mySqlLog(): array
     return DB::table('sync_changes')->orderByRaw('version IS NULL, version, id')->get()
         ->map(fn ($row) => ['version' => $row->version, 'table' => $row->table_name, 'id' => $row->record_id, 'op' => $row->op, 'groups' => json_decode($row->groups)])
         ->all();
+}
+
+/** Both output streams of a child process, for a failure message that names its cause. */
+function processOutput(Process $process): string
+{
+    return "stdout:\n{$process->getOutput()}\nstderr:\n{$process->getErrorOutput()}";
+}
+
+/**
+ * Waits until a child process prints "ready" on a line of its own, or exits. A connection error
+ * such as "too many clients already" also ends in "ready", so the line must match whole. This
+ * polls isRunning() because waitUntil() keeps waiting after the child exits while its stdin is open.
+ */
+function waitUntilReady(Process $process): void
+{
+    $ready = fn () => preg_match('/^ready$/m', $process->getOutput()) === 1;
+
+    while (! $ready() && $process->isRunning()) {
+        $process->checkTimeout();
+        usleep(10_000);
+    }
+
+    expect($ready())->toBeTrue(processOutput($process));
+}
+
+/** Waits for a writer process to exit and returns the failed saves it reports. */
+function failedSaves(Process $process): int
+{
+    $process->wait();
+
+    expect($process->isSuccessful())->toBeTrue(processOutput($process))
+        ->and(preg_match('/^failed (\d+)$/m', $process->getOutput(), $match))->toBe(1, processOutput($process));
+
+    return (int) $match[1];
 }
