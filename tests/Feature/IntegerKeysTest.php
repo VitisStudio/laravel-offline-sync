@@ -68,7 +68,7 @@ it('owns only the ids of its own block, given as integers or wire strings', func
         ->and(KeyBlock::owns($device, '42'))->toBeFalse();
 });
 
-it('registers each device under a number no device had before', function () {
+it('registers each device under a number no device had before, and keeps the earlier numbers of one that registers again', function () {
     $alice = crewUser();
     $first = OfflineSync::registerDevice($alice, 'phone-1', 'token-1');
     $second = OfflineSync::registerDevice($alice, 'phone-2');
@@ -77,7 +77,8 @@ it('registers each device under a number no device had before', function () {
     expect($second->number)->toBeGreaterThan($first->number)
         ->and($again->number)->toBeGreaterThan($second->number)
         ->and($again->token)->toBe('token-3')
-        ->and(DB::table('sync_devices')->orderBy('device_no')->pluck('device_id', 'device_no')->all())->toBe([$second->number => 'phone-2', $again->number => 'phone-1']);
+        ->and($again->earlier)->toBe([$first->number])
+        ->and(DB::table('sync_devices')->orderBy('device_no')->pluck('token_id', 'device_no')->all())->toBe([$first->number => null, $second->number => null, $again->number => 'token-3']);
 });
 
 it('refuses to register a device past the last block below 2^53', function () {

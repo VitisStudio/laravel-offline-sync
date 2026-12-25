@@ -15,8 +15,9 @@ use InvalidArgumentException;
 final class Devices
 {
     /**
-     * Registers the user's device under a new device number, which no device had before, so a
-     * device that registers again gets a new block and its old one is spent.
+     * Registers the user's device under a new device number, which no device had before. A
+     * device that registers again gets a new block and keeps its earlier ones, so a create it
+     * minted before it signed in again still applies. Its token moves to the new row.
      *
      * @param  int|string|null  $token  The id of the token the device signs in with.
      *
@@ -32,14 +33,16 @@ final class Devices
         $token = $token === null ? null : (string) $token;
 
         return DB::transaction(function () use ($userId, $device, $token) {
-            DB::table('sync_devices')->where('user_id', $userId)->where('device_id', $device)->delete();
+            $earlier = DB::table('sync_devices')->where('user_id', $userId)->where('device_id', $device);
+            $numbers = $earlier->clone()->orderBy('device_no')->pluck('device_no')->map(fn ($number) => (int) $number)->all();
+            $earlier->update(['token_id' => null]);
             $number = (int) DB::table('sync_devices')->insertGetId(['user_id' => $userId, 'device_id' => $device, 'token_id' => $token], 'device_no');
 
             if ($number > KeyBlock::LAST_DEVICE) {
                 throw new DeviceLimitReached;
             }
 
-            return new Device($number, $userId, $device, $token);
+            return new Device($number, $userId, $device, $token, $numbers);
         });
     }
 
@@ -57,6 +60,7 @@ final class Devices
         $rows = DB::table('sync_devices')
             ->where(fn ($query) => $query->where('user_id', $userId)->where('device_id', $device))
             ->when($token !== null, fn ($query) => $query->orWhere('token_id', $token))
+            ->orderBy('device_no')
             ->get();
 
         foreach ($rows as $row) {
@@ -65,13 +69,14 @@ final class Devices
             }
         }
 
-        $row = $rows->first(fn ($row) => $row->user_id === $userId && $row->device_id === $device);
+        $mine = $rows->filter(fn ($row) => $row->user_id === $userId && $row->device_id === $device)->values()->all();
+        $row = end($mine);
 
-        if ($row !== null && $row->token_id !== null && $row->token_id !== $token) {
+        if ($row !== false && $row->token_id !== null && $row->token_id !== $token) {
             throw new WrongDevice('This device is bound to another token.');
         }
 
-        return $row === null ? null : Device::fromRow($row);
+        return $row === false ? null : Device::fromRows($mine);
     }
 
     private static function token(Authenticatable $user): ?string

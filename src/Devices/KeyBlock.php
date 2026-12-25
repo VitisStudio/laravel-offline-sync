@@ -27,11 +27,9 @@ final readonly class KeyBlock
         return new self($first, $first + self::SIZE - 1);
     }
 
-    /** Whether the id, as the wire carries it, lies in the device's block. */
+    /** Whether the id, as the wire carries it, lies in the device's block or one of its earlier blocks. */
     public static function owns(Device $device, int|string $id): bool
     {
-        $block = self::of($device->number);
-
         if (is_string($id)) {
             if (preg_match('/^[1-9][0-9]{0,15}$/', $id) !== 1) {
                 return false;
@@ -40,6 +38,6 @@ final readonly class KeyBlock
             $id = (int) $id;
         }
 
-        return $id >= $block->first && $id <= $block->last;
+        return $id > self::OFFICE_LAST && in_array(intdiv($id - self::OFFICE_LAST - 1, self::SIZE), [$device->number, ...$device->earlier], true);
     }
 }

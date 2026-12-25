@@ -319,11 +319,11 @@ A table can keep the integer keys of an existing app. Its ids are positive decim
 
 | Rule | Detail |
 | --- | --- |
-| Registration | The app registers a device when it signs in, through `OfflineSync::registerDevice($user, $device, $token)`, and returns its `device_no`. A device that registers again gets a new `device_no`, never an earlier one. |
+| Registration | The app registers a device when it signs in, through `OfflineSync::registerDevice($user, $device, $token)`, and returns its `device_no`. A device that registers again gets a new `device_no`, never an earlier one, and keeps its earlier ones. |
 | Block | Device `d` owns the ids from `2^50 + d * 2^24` to `2^50 + (d + 1) * 2^24 - 1`. Its counter of ids handed out never moves back. |
 | Last device | Registration refuses a `device_no` above 469,762,047, so every id stays below 2^53 and a JSON number holds it exactly. |
 | Server ids | The server's own ids stop at 2^50 - 1. On Postgres the key's sequence has that `MAXVALUE`. MySQL raises `AUTO_INCREMENT` past every id inserted, so the first minted id would move the table's next ids into device space. On MySQL a `BEFORE INSERT` trigger takes each id that an insert leaves out from a key table of its own, `<table>_sync_keys`, and refuses one past the cap. `sync:install` installs either for every integer-keyed synced model, and a pull or push fails closed while one lacks it. |
-| Pushed create | The id must lie in the block of the device that pushes it, or the change gets `validation`. |
+| Pushed create | The id must lie in a block that the user's device that pushes it registered under, its current one or an earlier one, or the change gets `validation`. A create minted before the device signed in again still applies. |
 | Token | A device that registers with a token is bound to it. A push as that device with another token, or without one, and a push with that token as another device, fail with 403. |
 
 A table can also be command-only. Devices create and delete its records only through [commands](#commands), so a pushed `create` or `delete` of one of its records gets `validation`. A pushed `update` is merged as usual. `laravel-php` marks such a model with `#[CommandOnly]`.
@@ -550,7 +550,7 @@ On MySQL, `sync_changes` has an `id` in insert order as its key, a nullable uniq
 | `sync_commands` | Commands, their status, and their results. | `id`, and unique `device_id`, `seq` |
 | `sync_user_groups` | Each user's groups, with the version at which the user joined or left each group. | `user_id`, `group_key` |
 | `sync_prunes` | Each prune that deleted changes, with the highest version it deleted. The highest `pruned_through` is the watermark of the reset check. | `pruned_through` |
-| `sync_devices` | Each registered device: its `device_no`, its user, its device id, and the token it is bound to. | `device_no`, never reused, and unique `user_id`, `device_id` and unique `token_id` |
+| `sync_devices` | Each registration of a device: its `device_no`, its user, its device id, and the token it is bound to. The newest row of a user's device is the device, and only it keeps the token. | `device_no`, never reused, an index on `user_id`, `device_id`, `device_no`, and unique `token_id` |
 | `sync_record_groups` | Each logged record's current groups, in a `text[]` column under a GIN index. `sync_log_change` keeps it current in the writing transaction, a deleted record keeps its last groups, and the prune never touches it. Installing a table's trigger fills it in for the rows already there. A bootstrap or a load reads a group's records from it instead of filtering the whole table, so its cost follows the rows it sends. | `table_name`, `record_id` |
 
 Each synced app table has a string or bigint `id` primary key and the triggers that the section The cursor never skips a change describes. A table with a nullable `deleted_at` timestamp soft-deletes its records. A table without one deletes its rows, and its trigger logs the `DELETE`. Either way the server tells `deleted_on_server` from `out_of_scope`, from the row or from the record's last groups in `sync_record_groups`.
