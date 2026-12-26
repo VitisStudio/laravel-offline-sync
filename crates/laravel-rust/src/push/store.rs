@@ -249,7 +249,7 @@ pub(crate) async fn update(
     write(table, &sets, Some(&changed), row).await
 }
 
-/// Sets the row's `deleted_at` and `updated_at`, which is the protocol's delete.
+/// Sets the row's `deleted_at` and `updated_at`.
 pub(crate) async fn soft_delete(
     table: &Table<'_>,
     deleted_at: &str,

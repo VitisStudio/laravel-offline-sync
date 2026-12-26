@@ -1,6 +1,7 @@
 //! Setting a synced row's deleted_at is the protocol's delete: its trigger logs a `delete`, and
-//! clearing the column again logs an `update`. A hard delete logs a `delete` too, but a client
-//! that pulls later never learns the row's last state.
+//! clearing the column again logs an `update`. A model that lists the column among its fields logs
+//! both as an `update` of that field. A hard delete logs a `delete` too, but a client that pulls
+//! later never learns the row's last state.
 
 use std::future::Future;
 

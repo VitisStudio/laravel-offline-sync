@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::rows as commands;
 use crate::config::SyncConfig;
 use crate::groups::{self, SyncGroupResolver};
-use crate::log::{SyncModel, SyncModels, Synced, SyncedTable};
+use crate::log::{SyncModel, SyncModels, Synced, SyncedTable, tombstone};
 use crate::pipes::pull::{BoxFuture, ErasedPullPipe};
 
 /// The largest version a JSON integer holds exactly, 2^53 - 1.
@@ -228,7 +228,7 @@ pub(crate) fn load<'a, M: Synced>(
 
         let mut query = laravel::model::__query::<M>().filter(M::META.key.is_in(keys));
 
-        if let Some(deleted_at) = M::DELETED_AT {
+        if let Some(deleted_at) = tombstone::<M>() {
             query = query.filter(deleted_at.is_null());
         }
 

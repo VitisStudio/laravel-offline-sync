@@ -9,7 +9,7 @@ use laravel::db::{self, AssertSqlSafe};
 use laravel::http::{IntoResponse as _, Response, Streamed};
 use serde_json::{Map, Value, json};
 
-use crate::log::{SyncModels, Synced, SyncedTable, identifier, literal};
+use crate::log::{SyncModels, Synced, SyncedTable, identifier, literal, tombstone};
 use crate::pipes::pull::{BoxFuture, ErasedPullPipe};
 use crate::pull::store::{self, StreamHead, text_array};
 
@@ -113,7 +113,7 @@ pub(crate) fn chunk<'a, M: Synced>(
 
         let mut query = laravel::model::__query::<M>().filter(M::META.key.is_in(keys));
 
-        if let Some(deleted_at) = M::DELETED_AT {
+        if let Some(deleted_at) = tombstone::<M>() {
             query = query.filter(deleted_at.is_null());
         }
 
