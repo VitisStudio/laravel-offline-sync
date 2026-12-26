@@ -5,6 +5,7 @@ namespace VitisStudio\OfflineSync\Console;
 use Illuminate\Console\Command;
 use Illuminate\Support\Sleep;
 use Throwable;
+use VitisStudio\OfflineSync\Enums\NudgeMode;
 use VitisStudio\OfflineSync\Nudge\Nudger;
 
 class NudgeCommand extends Command
@@ -15,6 +16,15 @@ class NudgeCommand extends Command
 
     public function handle(Nudger $nudger): int
     {
+        $mode = NudgeMode::configured();
+
+        // The other modes run no process that LISTENs all the time, so one started by mistake stops loudly.
+        if ($mode !== NudgeMode::Process) {
+            $this->components->error("offline-sync.nudge.mode is '{$mode->value}', so sync:nudge has nothing to do. Set OFFLINE_SYNC_NUDGE=process to run it, or stop this process.");
+
+            return self::FAILURE;
+        }
+
         $running = true;
         $this->trap([SIGINT, SIGTERM], function () use (&$running) {
             $running = false;

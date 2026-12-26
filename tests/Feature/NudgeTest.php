@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
@@ -12,6 +13,7 @@ use VitisStudio\OfflineSync\Groups\UserGroups;
 use VitisStudio\OfflineSync\Nudge\NudgePass;
 use VitisStudio\OfflineSync\Nudge\Nudger;
 use VitisStudio\OfflineSync\Nudge\PostgresChangeFeed;
+use VitisStudio\OfflineSync\Nudge\SendNudges;
 use VitisStudio\OfflineSync\Tests\Fixtures\RecordingBroadcaster;
 use VitisStudio\OfflineSync\Tests\Workbench\AllowPush;
 use VitisStudio\OfflineSync\Tests\Workbench\ConformancePile;
@@ -262,4 +264,169 @@ it('broadcasts a change that 200 users see within 500 ms of its commit at p95', 
     expect($broadcasts->sent)->toHaveCount(20)
         ->and(array_map(fn ($sent) => count($sent['channels']), $broadcasts->sent))->each->toBe(200)
         ->and($p95)->toBeLessThan(500.0);
+});
+
+/**
+ * Boots the app again with OFFLINE_SYNC_NUDGE set, as a deploy that sets it would. The sync queue
+ * runs each job at once, so a job that the setup queues has let go of its unique lock, and the
+ * array cache holds no lock from an earlier boot.
+ */
+function bootInNudgeMode(string $mode): void
+{
+    $_ENV['OFFLINE_SYNC_NUDGE'] = $mode;
+    (fn () => $this->refreshApplication())->call(test());
+    config([
+        'queue.default' => 'sync',
+        'cache.default' => 'array',
+        'offline-sync.models' => [ConformancePile::class => ['push' => [AllowPush::class]]],
+        'offline-sync.resolver' => GroupsFromUser::class,
+    ]);
+}
+
+describe('connection mode', function () {
+    beforeEach(fn () => bootInNudgeMode('connection'));
+    afterEach(function () {
+        unset($_ENV['OFFLINE_SYNC_NUDGE']);
+    });
+
+    it('queues one SendNudges for a committed Eloquent save, on the configured queue', function () {
+        member('first', ['project:12']);
+        config(['offline-sync.nudge.queue_connection' => 'redis', 'offline-sync.nudge.queue' => 'nudges']);
+        Queue::fake();
+
+        nudgePile(12);
+
+        Queue::assertPushed(SendNudges::class, 1);
+        Queue::assertPushedOn('nudges', SendNudges::class);
+        Queue::assertPushed(SendNudges::class, fn (SendNudges $job) => $job->connection === 'redis');
+    });
+
+    it('queues one SendNudges for a transaction of two raw DB::statement writes', function () {
+        $pile = nudgePile(12);
+        Queue::fake();
+
+        DB::transaction(function () use ($pile) {
+            DB::statement("UPDATE piles SET notes = 'typed by hand' WHERE id = ?", [$pile->id]);
+            DB::statement("UPDATE piles SET status = 'done' WHERE id = ?", [$pile->id]);
+            Queue::assertNothingPushed();
+        });
+
+        Queue::assertPushed(SendNudges::class, 1);
+    });
+
+    it('queues one SendNudges for a write that a trigger on a plain table cascades into a synced one', function () {
+        $pile = nudgePile(12);
+        DB::unprepared(<<<'SQL'
+            CREATE TABLE pile_notes (pile_id text NOT NULL, note text NOT NULL);
+            CREATE OR REPLACE FUNCTION pile_notes_copy() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                UPDATE piles SET notes = NEW.note WHERE id = NEW.pile_id;
+                RETURN NULL;
+            END
+            $$;
+            CREATE TRIGGER pile_notes_copy AFTER INSERT ON pile_notes FOR EACH ROW EXECUTE FUNCTION pile_notes_copy();
+            SQL);
+        Queue::fake();
+
+        DB::insert('INSERT INTO pile_notes (pile_id, note) VALUES (?, ?)', [$pile->id, 'cascaded']);
+
+        Queue::assertPushed(SendNudges::class, 1);
+        expect(DB::table('sync_changes')->where('record_id', $pile->id)->count())->toBe(2);
+    });
+
+    it('queues nothing for a rolled-back write, or for reads and writes of tables that are not synced', function () {
+        $pile = nudgePile(12);
+        Queue::fake();
+
+        rescue(fn () => DB::transaction(function () use ($pile) {
+            DB::statement("UPDATE piles SET notes = 'never' WHERE id = ?", [$pile->id]);
+
+            throw new RuntimeException('roll back');
+        }), report: false);
+        DB::table('test_users')->insert(['key' => 'plain', 'groups' => '[]', 'api_token' => 'plain']);
+        DB::transaction(fn () => DB::table('test_users')->where('key', 'plain')->update(['api_token' => 'other']));
+        DB::table('piles')->count();
+
+        Queue::assertNothingPushed();
+    });
+
+    it('queues nothing for a commit that another process makes', function () {
+        $pile = nudgePile(12);
+        bootInNudgeMode('connection');
+        DB::connection()->getPdo();
+        Queue::fake();
+
+        $writer = new Process([PHP_BINARY, dirname(__DIR__).'/Support/update-pile.php', $pile->id, 'from another process']);
+        $writer->setInput("go\n")->mustRun();
+        DB::table('test_users')->count();
+        DB::transaction(fn () => DB::table('test_users')->count());
+
+        Queue::assertNothingPushed();
+    });
+
+    it('queues one SendNudges when a user\'s own groups change', function () {
+        $user = member('first', ['project:9']);
+        Queue::fake();
+
+        $user->update(['groups' => ['project:12']]);
+        app(UserGroups::class)->refresh($user);
+
+        Queue::assertPushed(SendNudges::class, 1);
+    });
+
+    it('broadcasts SyncChanged from the job to the users that hold the changed group only', function () {
+        $first = member('first', ['project:12']);
+        $second = member('second', ['project:12']);
+        member('other', ['project:9']);
+        $broadcasts = recordBroadcasts();
+
+        // The sync queue runs the job at once.
+        nudgePile(12, 'the row data that must stay off the wire');
+
+        expect($broadcasts->sent)->toHaveCount(1)
+            ->and($broadcasts->sent[0]['channels'])->toBe(["private-offline-sync.user.{$first->id}", "private-offline-sync.user.{$second->id}"])
+            ->and($broadcasts->sent[0]['payload'])->toBe(['cursor' => newestVersion(), 'groups' => ['project:12']]);
+    });
+
+    it('listens again after the connection reconnects', function () {
+        $pile = nudgePile(12);
+        DB::reconnect();
+        Queue::fake();
+
+        DB::statement("UPDATE piles SET notes = 'after reconnect' WHERE id = ?", [$pile->id]);
+
+        Queue::assertPushed(SendNudges::class, 1);
+    });
+
+    it('refuses to run sync:nudge', function () {
+        $this->artisan('sync:nudge')->expectsOutputToContain("offline-sync.nudge.mode is 'connection'")->assertFailed();
+    });
+});
+
+describe('off mode', function () {
+    beforeEach(fn () => bootInNudgeMode('off'));
+    afterEach(function () {
+        unset($_ENV['OFFLINE_SYNC_NUDGE']);
+    });
+
+    it('queues nothing after a sync write and refuses to run sync:nudge', function () {
+        member('first', ['project:12']);
+        Queue::fake();
+
+        nudgePile(12);
+
+        Queue::assertNothingPushed();
+        $this->artisan('sync:nudge')->expectsOutputToContain("offline-sync.nudge.mode is 'off'")->assertFailed();
+    });
+});
+
+it('refuses to boot with a mode it does not know', function () {
+    $_ENV['OFFLINE_SYNC_NUDGE'] = 'sometimes';
+
+    try {
+        expect(fn () => (fn () => $this->refreshApplication())->call(test()))->toThrow(LogicException::class, "offline-sync.nudge.mode (OFFLINE_SYNC_NUDGE) is 'sometimes'");
+    } finally {
+        unset($_ENV['OFFLINE_SYNC_NUDGE']);
+        (fn () => $this->refreshApplication())->call(test());
+    }
 });
