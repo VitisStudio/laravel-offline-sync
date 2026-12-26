@@ -167,7 +167,9 @@ impl<M: Synced> PushModel for Typed<M> {
 
             let gone = locked.gone.contains(&change.id);
 
-            match change.op {
+            // A savepoint around the pipes and the write, so a change that fails for its data, or
+            // that would leave the user's scope, rolls back alone and refuses only its record.
+            let resolved = db::transaction(async |_| match change.op {
                 ChangeOperation::Delete => push.delete(out, row, gone).await,
                 ChangeOperation::Update => {
                     let versions = locked.versions.remove(&change.id).unwrap_or_default();
@@ -177,7 +179,17 @@ impl<M: Synced> PushModel for Typed<M> {
                     let elsewhere = locked.existing.contains(&change.id);
                     push.create(out, row, elsewhere).await
                 }
+            })
+            .await;
+
+            if let Err(error) = resolved {
+                let Some((reason, message)) = refusal(&error) else {
+                    return Err(error);
+                };
+                out.refuse(reason, Some(message), None);
             }
+
+            Ok(())
         })
     }
 }
@@ -481,13 +493,8 @@ impl<'a, M: Synced> Push<'a, M> {
         }
 
         let table = Typed::<M>(PhantomData).table();
-        match self
-            .write(async || store::update(&table, &self.change.id, &writes).await)
-            .await?
-        {
-            Ok(row) => out.row = Some(row),
-            Err((reason, message)) => out.refuse(reason, Some(message), None),
-        }
+        store::update(&table, &self.change.id, &writes).await?;
+        out.row = Some(self.written_row().await?);
 
         Ok(())
     }
@@ -562,67 +569,48 @@ impl<'a, M: Synced> Push<'a, M> {
         }
 
         let table = Typed::<M>(PhantomData).table();
-        match self
-            .write(async || store::insert(&table, &self.change.id, &writes).await)
-            .await?
-        {
-            // An overridden field keeps the server's value, which for a new row is its column
-            // default.
-            Ok(row) => out.row = Some(row),
-            Err((reason, message)) => out.refuse(reason, Some(message), None),
-        }
+        store::insert(&table, &self.change.id, &writes).await?;
+        // An overridden field keeps the server's value, which for a new row is its column default.
+        out.row = Some(self.written_row().await?);
 
         Ok(())
     }
 
-    /// Writes the row in a savepoint, then reads it back through the user's scope. A write that
-    /// the database refuses for its data, or that moves the row out of the user's scope, rolls
-    /// back alone and refuses only its record. Any other database error fails the push.
-    async fn write(
-        &self,
-        statement: impl AsyncFnOnce() -> laravel::Result<()>,
-    ) -> laravel::Result<Result<Map<String, Value>, (RejectionReason, String)>> {
+    /// The written row, read back through the user's scope, or [`LeavesScope`] when the write moved
+    /// it out.
+    async fn written_row(&self) -> laravel::Result<Map<String, Value>> {
         let key = key::<M>(&self.change.id).expect("resolve checked the id");
-        let written = db::transaction(async |_| {
-            statement().await?;
 
-            match visible::<M>(self.ctx, self.model, vec![key])
-                .await?
-                .first()
-                .await?
-            {
-                Some(row) => object(&row),
-                None => Err(laravel::Error::from(LeavesScope)),
-            }
-        })
-        .await;
-
-        match written {
-            Ok(row) => Ok(Ok(row)),
-            Err(error) if error.is::<LeavesScope>() => {
-                Ok(Err((RejectionReason::OutOfScope, LEAVES_SCOPE.to_owned())))
-            }
-            Err(error) => match data_error(&error) {
-                Some(state) => Ok(Err((
-                    RejectionReason::Validation,
-                    format!("The database refused the record (SQLSTATE {state})."),
-                ))),
-                None => Err(error),
-            },
+        match visible::<M>(self.ctx, self.model, vec![key])
+            .await?
+            .first()
+            .await?
+        {
+            Some(row) => object(&row),
+            None => Err(LeavesScope.into()),
         }
     }
 }
 
-/// The SQLSTATE of a database error in class 22, data exception, or 23, integrity constraint
-/// violation, which refuse one record. Any other error fails the push.
-fn data_error(error: &laravel::Error) -> Option<String> {
+/// Why an error of a change's pipes or write refuses its record, or `None` when it fails the push.
+/// A database error in class 22, data exception, or 23, integrity constraint violation, is the
+/// record's own. Any other error is not.
+fn refusal(error: &laravel::Error) -> Option<(RejectionReason, String)> {
+    if error.is::<LeavesScope>() {
+        return Some((RejectionReason::OutOfScope, LEAVES_SCOPE.to_owned()));
+    }
+
     let state = error
         .downcast_ref::<db::DatabaseError>()?
         .as_server_error()?
         .code
-        .clone()?;
+        .as_deref()
+        .filter(|state| state.starts_with("22") || state.starts_with("23"))?;
 
-    (state.starts_with("22") || state.starts_with("23")).then_some(state)
+    Some((
+        RejectionReason::Validation,
+        format!("The database refused the record (SQLSTATE {state})."),
+    ))
 }
 
 #[derive(Debug)]
