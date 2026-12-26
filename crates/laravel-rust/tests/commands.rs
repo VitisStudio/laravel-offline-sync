@@ -286,6 +286,74 @@ async fn refuses_an_unknown_name_and_a_payload_that_fails_validation_as_validati
     .unwrap();
 }
 
+/// Postgres holds no NUL character in text or jsonb.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payload_with_a_nul_character_is_refused_alone_and_the_refusal_is_stored() {
+    let (app, _dir, pile) = app("nul").await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let commands = json!([
+            append(&pile, "c1", 1, "pasted\0note"),
+            { "id": "c2", "seq": 2, "name": "pile.append_note", "payload": { "pile_id": pile, "text": "b", "tags": [{ "a\0": 1 }] } },
+            append(&pile, "c3", 3, "c"),
+        ]);
+        let sent = send(&app, commands.clone()).await;
+        let message = "The payload holds a NUL character, which the server cannot store.";
+
+        assert_eq!(
+            sent.json()["commands"],
+            json!([
+                { "id": "c1", "status": "refused", "reason": "validation", "message": message },
+                { "id": "c2", "status": "refused", "reason": "validation", "message": message },
+                { "id": "c3", "status": "done", "result": { "notes": "c", "seq": 3 } },
+            ])
+        );
+        assert_eq!(send(&app, commands).await.text(), sent.text());
+
+        // The pull sends the refused command back with a replacement character for each NUL.
+        let pull = pull_json(&app, 1, 0).await;
+        let rows = pull["changes"]["sync_commands"]["upserted"].as_array().unwrap();
+        let c1 = rows.iter().find(|row| row["id"] == "c1").unwrap();
+        assert_eq!(c1["status"], "refused");
+        assert_eq!(c1["payload"], json!({ "pile_id": pile, "text": "pasted\u{fffd}note" }));
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_refused_on_arrival_behind_a_missing_seq_holds_back_no_later_command() {
+    let (app, _dir, pile) = app("nul_gap").await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let waiting = send(
+            &app,
+            json!([
+                append(&pile, "c2", 2, "b"),
+                append(&pile, "c3", 3, "\0"),
+                append(&pile, "c4", 4, "d")
+            ]),
+        )
+        .await;
+        let statuses: Vec<Value> = waiting.json()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| command["status"].clone())
+            .collect();
+        assert_eq!(statuses, ["pending", "refused", "pending"]);
+
+        send(&app, json!([append(&pile, "c1", 1, "a")])).await;
+        assert_eq!(notes(&pile).await?, "abd");
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn refuses_another_users_command_id_and_a_reused_seq_without_storing_either() {
     let (app, _dir, pile) = app("foreign").await;
