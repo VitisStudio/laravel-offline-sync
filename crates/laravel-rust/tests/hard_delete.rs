@@ -155,3 +155,81 @@ async fn an_update_of_a_table_without_deleted_at_logs_its_fields() {
     .await
     .unwrap();
 }
+
+/// Cascades a pushed delete to the check's notes. It leaves the check's photos, so they hold the
+/// row, and it fails on the check's audits, whose column takes no null.
+#[laravel::container::singleton]
+pub struct CascadeToNotes;
+
+impl PushPipe<Check> for CascadeToNotes {
+    type User = User;
+
+    async fn push(&self, _: &User, record: &mut PushRecord<Check>) -> laravel::Result<PushVerdict> {
+        let id = record.id.clone();
+        db::query!("DELETE FROM check_items WHERE check_id = {id} AND kind = 'note'")
+            .delete()
+            .await?;
+        db::query!(
+            "UPDATE check_items SET check_id = NULL WHERE check_id = {id} AND kind = 'audit'"
+        )
+        .update()
+        .await?;
+
+        Ok(PushVerdict::Pass)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_that_fails_in_a_pipe_or_in_the_database_rolls_back_and_is_refused_alone() {
+    let (app, _dir) = support::app_with("hard_delete_refused", |models| {
+        models.add::<Check>().push_pipe::<Check, CascadeToNotes>();
+    })
+    .await;
+
+    app.scope(async || -> laravel::Result<()> {
+        install().await?;
+        run("CREATE TABLE check_items (check_id text NOT NULL REFERENCES pile_checks (id), kind text NOT NULL);
+            INSERT INTO pile_checks (id, company_id) VALUES ('photo', 1), ('audit', 1), ('free', 1);
+            INSERT INTO check_items (check_id, kind) VALUES
+                ('photo', 'note'), ('photo', 'photo'), ('audit', 'note'), ('audit', 'audit'), ('free', 'note');"
+            .to_owned())
+        .await?;
+        let changes = json!([delete("photo"), delete("audit"), delete("free")]);
+        let push = async || {
+            app.post("/sync/push?schema=1")
+                .token("1")
+                .json(json!({ "cursor": 0, "device": "device-1", "changes": changes, "commands": [] }))
+                .await
+        };
+
+        let sent = push().await;
+        sent.assert_status(200);
+
+        assert_eq!(
+            sent.json()["changes"],
+            json!([
+                { "table": "pile_checks", "id": "photo", "outcome": "rejected", "reason": "validation", "message": "The database refused the record (SQLSTATE 23503)." },
+                { "table": "pile_checks", "id": "audit", "outcome": "rejected", "reason": "validation", "message": "The database refused the record (SQLSTATE 23502)." },
+                { "table": "pile_checks", "id": "free", "outcome": "applied" },
+            ])
+        );
+
+        // Each refused delete keeps its row and the note that its pipe deleted.
+        let checks = db::query!("SELECT id FROM pile_checks ORDER BY id")
+            .select_as::<String>()
+            .await?;
+        let notes = db::query!("SELECT check_id FROM check_items WHERE kind = 'note' ORDER BY check_id")
+            .select_as::<String>()
+            .await?;
+        assert_eq!(checks, ["audit", "photo"]);
+        assert_eq!(notes, ["audit", "photo"]);
+
+        // The refusals are stored, so a resend is answered even once the delete would work.
+        run("DELETE FROM check_items".to_owned()).await?;
+        assert_eq!(push().await.text(), sent.text());
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

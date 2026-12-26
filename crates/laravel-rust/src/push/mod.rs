@@ -2,9 +2,9 @@
 //! with its outcome, as the PHP package's `Push\Pusher` does.
 //!
 //! The push runs in one transaction: look up the stored outcomes, lock the pushed rows, then for
-//! each change the pipes, the field merge and the write, then the commands, then the log, the
-//! versions and the new outcomes. A pipe cannot skip a step. Only an infrastructure error escapes, and it fails the
-//! whole push, so a push commits all of its outcomes or none.
+//! each change, in a savepoint, the pipes, the field merge and the write, then the commands, then
+//! the log, the versions and the new outcomes. A pipe cannot skip a step. Only an infrastructure
+//! error escapes, and it fails the whole push, so a push commits all of its outcomes or none.
 
 pub(crate) mod model;
 pub(crate) mod request;

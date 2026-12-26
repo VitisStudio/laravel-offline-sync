@@ -25,6 +25,10 @@ use crate::log::Synced;
 /// record of a push that still succeeds, with `business_rule` or `validation`, and may change a
 /// pushed value.
 ///
+/// The pipes and the record's write share a savepoint. A database error for the data, such as a
+/// constraint violation, in either rolls both back and refuses the record with `validation`. Any
+/// other error of a pipe fails the whole push.
+///
 /// ```ignore
 /// #[singleton]
 /// pub struct SignedOff;
