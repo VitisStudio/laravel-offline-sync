@@ -129,7 +129,7 @@ jobs:
           php vendor/bin/testbench sync:install
           psql -c '\dt sync_*'
           count=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'sync\_%'")
-          test "$count" -eq 8 || { echo "expected 8 sync tables, found $count"; exit 1; }
+          test "$count" -eq 9 || { echo "expected 9 sync tables (the protocol's 8 and sync_nudges), found $count"; exit 1; }
 
   rust:
     needs: changes
@@ -369,4 +369,4 @@ jobs:
           php vendor/bin/testbench db:wipe
           php vendor/bin/testbench sync:install
           count=$(mysql -h 127.0.0.1 -uroot -proot -N -e "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'sync' AND TABLE_NAME LIKE 'sync\_%'")
-          test "$count" -eq 9 || { echo "expected 9 sync tables, found $count"; exit 1; }
+          test "$count" -eq 10 || { echo "expected 10 sync tables (the protocol's 9 and sync_nudges), found $count"; exit 1; }

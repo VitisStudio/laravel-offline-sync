@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\Process\Process;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
+use VitisStudio\OfflineSync\Nudge\NudgeStore;
 use VitisStudio\OfflineSync\Tests\ClientTestCase;
 use VitisStudio\OfflineSync\Tests\TestCase;
 use VitisStudio\OfflineSync\Tests\Workbench\User;
@@ -14,7 +15,7 @@ pest()->extend(ClientTestCase::class)->in('Client');
 /** @return list<string> */
 function syncTableNames(): array
 {
-    return ['sync_changes', 'sync_commands', 'sync_devices', 'sync_field_versions', 'sync_mutations', 'sync_prunes', 'sync_record_groups', 'sync_user_groups'];
+    return ['sync_changes', 'sync_commands', 'sync_devices', 'sync_field_versions', 'sync_mutations', 'sync_nudges', 'sync_prunes', 'sync_record_groups', 'sync_user_groups'];
 }
 
 /**
@@ -31,6 +32,7 @@ function usesCommittedWrites(): void
 /**
  * Empties the fixture and sync tables. A synced table refuses TRUNCATE, because it skips the
  * log, so the reset runs with triggers off, which needs a superuser, as the test database has.
+ * The versions start again from 1, so the nudges' saved position does too.
  */
 function emptyTables(): void
 {
@@ -38,7 +40,15 @@ function emptyTables(): void
         SET session_replication_role = replica;
         TRUNCATE piles, installs, pile_photos, pile_checks, crew_jobs, test_users, sync_devices, sync_changes, sync_field_versions, sync_mutations, sync_commands, sync_user_groups, sync_prunes, sync_record_groups RESTART IDENTITY;
         SET session_replication_role = DEFAULT;
+        UPDATE sync_nudges SET nudged_through = 0;
         SQL);
+}
+
+/** Moves the nudges' saved position to the newest change, so the next round nudges only for later ones. */
+function nudgedThroughNow(): void
+{
+    OfflineSync::driver()->written();
+    DB::table('sync_nudges')->update(['nudged_through' => app(NudgeStore::class)->head()]);
 }
 
 /** @return list<array{version: int, table: string, id: string, op: string, groups: list<string>}> */

@@ -15,8 +15,10 @@ use VitisStudio\OfflineSync\Console\NudgeCommand;
 use VitisStudio\OfflineSync\Console\PruneCommand;
 use VitisStudio\OfflineSync\Console\SchemaCommand;
 use VitisStudio\OfflineSync\Console\StampCommand;
+use VitisStudio\OfflineSync\Enums\NudgeMode;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Groups\SyncGroupResolver;
+use VitisStudio\OfflineSync\Nudge\ConnectionNudges;
 use VitisStudio\OfflineSync\Nudge\NudgeStore;
 use VitisStudio\OfflineSync\Pull\PullStore;
 use VitisStudio\OfflineSync\Push\PushStore;
@@ -37,6 +39,7 @@ class OfflineSyncServiceProvider extends ServiceProvider
         $this->app->bind(PushStore::class, fn () => OfflineSync::driver()->pushStore());
         $this->app->bind(NudgeStore::class, fn () => OfflineSync::driver()->nudgeStore());
         $this->app->bind(CommandStore::class, fn () => OfflineSync::driver()->commandStore());
+        $this->app->singleton(ConnectionNudges::class);
     }
 
     public function boot(): void
@@ -44,6 +47,10 @@ class OfflineSyncServiceProvider extends ServiceProvider
         // A client app requires this package only for the model declarations, so it gets nothing that touches its database.
         if (! config('offline-sync.server')) {
             return;
+        }
+
+        if (NudgeMode::configured() === NudgeMode::Connection) {
+            $this->app->make(ConnectionNudges::class)->register($this->app->make('events'));
         }
 
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');

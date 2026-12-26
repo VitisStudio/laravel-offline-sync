@@ -58,4 +58,17 @@ return [
     */
     'retention_days' => (int) env('OFFLINE_SYNC_RETENTION_DAYS', 30),
 
+    /*
+    | How devices hear that they should pull. 'process': a sync:nudge process that LISTENs all the
+    | time, for an always-on server. 'connection': the process that commits a sync change queues a
+    | job that nudges, for a host that sleeps when idle; writes made outside the app, such as in
+    | psql, then nudge no one. 'off': no nudges. The queue settings are for the connection mode's
+    | job; null means the app's default connection and queue.
+    */
+    'nudge' => [
+        'mode' => env('OFFLINE_SYNC_NUDGE', 'process'),
+        'queue_connection' => env('OFFLINE_SYNC_NUDGE_QUEUE_CONNECTION'),
+        'queue' => env('OFFLINE_SYNC_NUDGE_QUEUE'),
+    ],
+
 ];

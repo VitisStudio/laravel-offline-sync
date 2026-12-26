@@ -2,7 +2,7 @@
 
 The Laravel PHP server for an offline sync protocol. Clients keep a local copy of the data, edit it with no signal, and sync later. The server merges changes field by field, so two people who edit different fields of one record both keep their changes.
 
-Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, nudges devices when their groups change, exports its schema for clients, and gives apps a test kit.
+Status: in development. This version creates the sync tables, logs every write to a synced table, serves `GET /sync/pull`, `POST /sync/push`, `GET /sync/bootstrap` and `POST /sync/load`, prunes the log, nudges devices when their groups change, from a `sync:nudge` process or from the committing connection, exports its schema for clients, and gives apps a test kit.
 
 Version 1 supports Postgres 16, and MySQL 8.0.17 or later (tested on 8.0.33 and 8.4). MariaDB is not supported, because it has no multi-valued index for the sync groups.
 
@@ -72,9 +72,9 @@ Both run the pull pipes and hold no soft-deleted rows, but for those of a model 
 
 ## Nudges
 
-After a commit that changes a user's groups or a row in them, `sync:nudge` broadcasts `SyncChanged` to that user's private channel, `offline-sync.user.{id}`, within tens of milliseconds of the commit. The payload is `{"cursor": 15, "groups": ["project:12"]}`: no row data, only the changed groups that the user holds, joined or left. A device that receives it runs a normal pull.
+After a commit that changes a user's groups or a row in them, the server broadcasts `SyncChanged` to that user's private channel, `offline-sync.user.{id}`. The payload is `{"cursor": 15, "groups": ["project:12"]}`: no row data, only the changed groups that the user holds, joined or left. A device that receives it runs a normal pull.
 
-Postgres starts the nudge, so every write path nudges, raw SQL and `psql` included. The sync triggers call `pg_notify('offline_sync', ...)` at commit, and Postgres delivers the notify only after the transaction commits, never on a rollback. `sync:nudge` LISTENs on a connection of its own, reads the changes after the last version it handled from `sync_changes` and `sync_user_groups`, and sends one broadcast for each set of users with the same cursor and groups.
+Postgres starts the nudge. The sync triggers call `pg_notify('offline_sync', ...)` at commit, and Postgres delivers the notify only after the transaction commits, never on a rollback. A nudge round then reads the changes after `sync_nudges.nudged_through` from `sync_changes` and `sync_user_groups`, sends one broadcast for each set of users with the same cursor and groups, and moves the position. Rounds hold a row lock on `sync_nudges`, so rounds in different processes take turns: no change is sent twice and none is skipped. A round sends its nudges before it commits the new position, so a round that fails sends them again rather than never.
 
 Set up broadcasting in the app with Laravel Reverb, or any Pusher-compatible broadcaster:
 
@@ -94,9 +94,29 @@ The same `SyncChanged` also fires as a server event, with `userIds`, `cursor` an
 Event::listen(SyncChanged::class, fn (SyncChanged $nudge) => ...);
 ```
 
+### Choosing a nudge mode
+
+`OFFLINE_SYNC_NUDGE` (`offline-sync.nudge.mode`) picks how the server hears commits.
+
+| Mode | What runs | Use it on | Writes that nudge |
+| --- | --- | --- | --- |
+| `process`, the default | One `sync:nudge` process, which LISTENs all the time | An always-on server, where a supervisor keeps a process running | Every write, raw SQL and `psql` included |
+| `connection` | Nothing extra. The app's own connection hears each commit it makes and queues a `SendNudges` job | A host that sleeps the app when idle, such as Laravel Cloud, where an always-on process sleeps too | Writes the app makes, raw SQL and trigger cascades included. A write made outside the app, such as in `psql`, nudges no one |
+| `off` | Nothing | An app that does not nudge | None |
+
+```dotenv
+OFFLINE_SYNC_NUDGE=connection
+OFFLINE_SYNC_NUDGE_QUEUE_CONNECTION=redis   # optional; the app's default queue connection when unset
+OFFLINE_SYNC_NUDGE_QUEUE=nudges             # optional; the connection's default queue when unset
+```
+
+`sync:nudge` refuses to start, and exits 1, in `connection` and `off` mode. An unknown mode fails the boot with a message that names the setting.
+
+When devices get no nudge, nothing breaks. Devices still sync after a local save, when the connection comes back and when the app returns to the foreground. Only the nudge is lost.
+
 ### Running `sync:nudge`
 
-Run one `sync:nudge` process per app under a process supervisor, as you would a queue worker or `reverb:start`:
+In `process` mode, run one `sync:nudge` process per app under a process supervisor, as you would a queue worker or `reverb:start`:
 
 ```ini
 [program:sync-nudge]
@@ -107,11 +127,21 @@ stopsignal=TERM
 stopwaitsecs=10
 ```
 
-It stops on SIGTERM or SIGINT within a second. When it loses the database it reports the error, reconnects every second, and then nudges for every change since the last version it handled, so the notifies missed while it was down are not lost. LISTEN needs a session of its own, so point the database connection at Postgres or a session-mode pooler, not a transaction-mode PgBouncer.
+It nudges within tens of milliseconds of a commit, and stops on SIGTERM or SIGINT within a second. When it loses the database it reports the error, reconnects every second, and then nudges for every change since the saved position. A process that starts after a stop nudges first for the changes made while it was stopped. LISTEN needs a session of its own, so point the database connection at Postgres or a session-mode pooler, not a transaction-mode PgBouncer.
 
 MySQL has no LISTEN, so on MySQL `sync:nudge` polls every 100 ms. Each poll stamps first (see [MySQL](#mysql)), so raw SQL writes nudge too, within about 100 ms of their commit.
 
-When `sync:nudge` is not running, nothing breaks. Devices still sync after a local save, when the connection comes back and when the app returns to the foreground. Only the nudge is lost: a process that starts fresh begins from the newest version and does not replay the changes made while it was stopped.
+### Connection mode
+
+In `connection` mode the package hooks the app's default database connection, not model events. When the connection opens it runs `LISTEN offline_sync` on it. After each commit on it, a transaction's or a single statement's outside one, it reads the notifies that Postgres sent with the commit's reply, which takes no round trip, and keeps only those its own session sent. If it heard one it queues `SendNudges`, which runs one nudge round on a queue worker. A queued job also wakes a host that sleeps. A rollback sends no notify, so it queues nothing, and neither does a write to a table that is not synced.
+
+- `SendNudges` is unique until it starts: while one waits in the queue, commits queue no other. A commit during a running round queues the next round. The lock expires after a minute, in case a worker loses the job.
+- The job's latency is the queue's: a nudge leaves when a worker picks up the job.
+- LISTEN needs a session, so the default connection must reach Postgres directly or through a session-mode pooler. A transaction-mode pooler, such as PgBouncer in transaction mode or a provider's pooled endpoint, hands each transaction to another session, which hears nothing. Use the provider's direct connection string.
+- A queue worker reads the other sessions' notifies on each loop, so Postgres does not hold them back while the worker sits idle. Another long-lived process that keeps the connection open but goes quiet for hours, such as an idle Octane worker, holds back Postgres's notify queue until its next query.
+- On MySQL, which has no LISTEN, each commit that may have written runs one indexed query instead: whether a committed change waits for its stamp, or the head of the log has passed the saved position, as after a group change. That query also sees changes other sessions committed, which costs at most an extra job.
+
+Measured with `tests/Support/commit-cost.php`, 300 autocommit `UPDATE`s of a synced row per run, three runs, against a local Postgres 16 and MySQL 8.0 on the same machine: connection mode adds about 40 to 80 µs to a write's median on Postgres (340 to 410 µs off), and about 330 µs on MySQL (500 µs off), which is the round trip of its query. Queueing the job costs what the app's queue driver costs.
 
 ## Log retention
 
@@ -178,7 +208,7 @@ Postgres writes the log, so every write to a synced table reaches `sync_changes`
 
 ## Database drivers
 
-Everything database-specific about the log sits behind `VitisStudio\OfflineSync\Drivers\SyncDriver`, chosen by the connection's driver name through `OfflineSync::driver()`. `PostgresDriver` and `MySqlDriver` implement it, and each builds the stores that hold the pull, push, nudge and command statements for its database. A driver owns the shared install SQL, each table's trigger DDL and its state, a stored row's groups, the groups column type and its overlap condition, the version-ordered transaction, and the change feed that wakes `sync:nudge`. The app's writes never call the driver, so the driver alone decides when a change gets its version.
+Everything database-specific about the log sits behind `VitisStudio\OfflineSync\Drivers\SyncDriver`, chosen by the connection's driver name through `OfflineSync::driver()`. `PostgresDriver` and `MySqlDriver` implement it, and each builds the stores that hold the pull, push, nudge and command statements for its database. A driver owns the shared install SQL, each table's trigger DDL and its state, a stored row's groups, the groups column type and its overlap condition, the version-ordered transaction, and the change feed that wakes `sync:nudge`. The connection mode's commit probes, `PostgresCommitProbe` and `MySqlCommitProbe`, sit beside the feeds in `src/Nudge`. The app's writes never call the driver, so the driver alone decides when a change gets its version.
 
 ## MySQL
 
@@ -186,7 +216,7 @@ MySQL has no deferred trigger and no lock that ends with the commit, so on MySQL
 
 - Each synced table gets three `AFTER` triggers, one per event. Each appends a change with no version to `sync_changes`, with the fields it changed. `make:sync-fields` writes them, and swaps them under `LOCK TABLES`, so no write lands unlogged in between.
 - A stamper numbers the committed changes in insert order under the sync lock, a row lock on `sync_sequence`, and moves their fields' versions. A change whose transaction is still open holds the row lock of its own insert, so the stamper skips it (`SKIP LOCKED`) until a later stamp. A change gets its version only once it has committed, so a pull cursor never skips one.
-- The stamper runs after each Eloquent write to a synced model commits, at the start of every pull, bootstrap and load, inside every push after the row lock and before the merge, on every poll of `sync:nudge`, and every minute from `sync:stamp`, which the package schedules on MySQL. A write that fires no model event, such as `saveQuietly()`, a builder `update()` or raw SQL, gets its version at the next of these.
+- The stamper runs after each Eloquent write to a synced model commits, at the start of every pull, bootstrap and load, inside every push after the row lock and before the merge, on every poll of `sync:nudge` and at the start of every nudge round, and every minute from `sync:stamp`, which the package schedules on MySQL. A write that fires no model event, such as `saveQuietly()`, a builder `update()` or raw SQL, gets its version at the next of these.
 - A push reads its own versions back by an id it puts in the session variable `@offline_sync_push`, which the triggers copy into `sync_changes.push_id`. No other session sees that variable.
 - The sync groups are a JSON array under a multi-valued index. A group key is at most 255 characters on MySQL.
 - `sync_record_groups` holds its groups as JSON under a multi-valued index.
@@ -217,7 +247,7 @@ This repository holds the Composer package `vitisstudio/laravel-offline-sync` at
 | `conformance/` | The conformance suite, which tests a server over HTTP | Not published |
 | `crates/laravel-rust/` | The Laravel Rust server | The crate `laravel-offline-sync` |
 
-Start with [`protocol/protocol.md`](protocol/protocol.md). A server is correct when it passes the suite in [`conformance/`](conformance/README.md). `.gitattributes` marks these folders, the tests and the dev config `export-ignore`, so `composer require` downloads only `src/`, `config/`, `database/`, `routes/`, `composer.json`, this README and the license. The package reads no file from `protocol/` at runtime: it ships its own install SQL in `database/sql/`, and a test checks that `database/sql/mysql.sql` matches `protocol/sql/mysql/sync_tables.sql`.
+Start with [`protocol/protocol.md`](protocol/protocol.md). A server is correct when it passes the suite in [`conformance/`](conformance/README.md). `.gitattributes` marks these folders, the tests and the dev config `export-ignore`, so `composer require` downloads only `src/`, `config/`, `database/`, `routes/`, `composer.json`, this README and the license. The package reads no file from `protocol/` at runtime: it ships its own install SQL in `database/sql/`, and a test checks that `database/sql/mysql.sql` matches `protocol/sql/mysql/sync_tables.sql`. Its own second migration adds `sync_nudges`, the nudges' saved position, which is not part of the protocol and which the Rust server does not create.
 
 ### Protocol checks
 
