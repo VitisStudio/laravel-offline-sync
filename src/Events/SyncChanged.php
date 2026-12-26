@@ -7,8 +7,8 @@ use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Contracts\Broadcasting\ShouldRescue;
 
 /**
- * Tells the listed users that their groups changed up to $cursor, so their devices pull. sync:nudge
- * fires it, it broadcasts to each user's private channel, and the app may listen for it on the
+ * Tells the listed users that their groups changed up to $cursor, so their devices pull. A nudge
+ * round fires it, from sync:nudge or a SendNudges job, it broadcasts to each user's private channel, and the app may listen for it on the
  * server to send push notifications. A failed broadcast is reported and the listeners still run.
  */
 final class SyncChanged implements ShouldBroadcastNow, ShouldRescue
