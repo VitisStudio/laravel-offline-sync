@@ -26,8 +26,12 @@ pub(crate) struct StoredCommand {
     pub(crate) result: Option<Value>,
 }
 
-/// Stores each command as pending. A command id that the table already holds, or a seq that the
-/// device already used, writes nothing, so a resend changes nothing.
+const NUL_PAYLOAD: &str = "The payload holds a NUL character, which the server cannot store.";
+
+/// Stores each command as pending, or as refused when its payload holds a NUL character, which
+/// `jsonb` cannot hold: failing the push would leave the device sending the same payload for good.
+/// A command id that the table already holds, or a seq that the device already used, writes
+/// nothing, so a resend changes nothing.
 pub(crate) async fn insert(
     user_id: &str,
     device: &str,
@@ -38,20 +42,29 @@ pub(crate) async fn insert(
             chunk
                 .iter()
                 .map(|command| {
-                    json!({
+                    let payload = replace_nul(&command.payload);
+                    let mut row = json!({
                         "id": command.id,
                         "seq": command.seq,
                         "name": command.name,
-                        "payload": command.payload,
-                    })
+                        "status": CommandStatus::Pending,
+                    });
+                    if payload != command.payload {
+                        row["status"] = json!(CommandStatus::Refused);
+                        row["reason"] = json!(RejectionReason::Validation);
+                        row["message"] = json!(NUL_PAYLOAD);
+                    }
+                    row["payload"] = Value::Object(payload);
+
+                    row
                 })
                 .collect(),
         )
         .to_string();
 
         db::query!(
-            "INSERT INTO sync_commands (id, user_id, device_id, seq, name, payload, status)
-            SELECT c->>'id', {user_id}, {device}, (c->>'seq')::bigint, c->>'name', c->'payload', 'pending'
+            "INSERT INTO sync_commands (id, user_id, device_id, seq, name, payload, status, reason, message)
+            SELECT c->>'id', {user_id}, {device}, (c->>'seq')::bigint, c->>'name', c->'payload', c->>'status', c->>'reason', c->>'message'
             FROM jsonb_array_elements({rows}::jsonb) WITH ORDINALITY AS pushed(c, n)
             ORDER BY n
             ON CONFLICT DO NOTHING"
@@ -63,35 +76,41 @@ pub(crate) async fn insert(
     Ok(())
 }
 
+/// The payload with each NUL character replaced by U+FFFD, the Unicode replacement character.
+fn replace_nul(payload: &Map<String, Value>) -> Map<String, Value> {
+    fn text(text: &str) -> String {
+        text.replace('\0', "\u{fffd}")
+    }
+
+    fn value(json: &Value) -> Value {
+        match json {
+            Value::String(string) => Value::String(text(string)),
+            Value::Array(items) => items.iter().map(value).collect(),
+            Value::Object(members) => Value::Object(replace_nul(members)),
+            scalar => scalar.clone(),
+        }
+    }
+
+    payload
+        .iter()
+        .map(|(key, json)| (text(key), value(json)))
+        .collect()
+}
+
 /// The device's pending commands that may run now, locked, in seq order: each one whose lower
-/// seqs are all stored and settled. Everything after the first missing seq waits.
+/// seqs are all stored. Everything after the first missing seq waits.
 pub(crate) async fn runnable(device: &str) -> laravel::Result<Vec<StoredCommand>> {
-    let pending = select(db::query!(
+    // Seqs start at 1 and are unique per device, so a seq equals its place in seq order exactly
+    // when no lower seq is missing.
+    select(db::query!(
         "SELECT id, user_id, seq, name, payload::text AS payload, status, reason, message, result::text AS result
-        FROM sync_commands WHERE device_id = {device} AND status = 'pending' ORDER BY seq FOR UPDATE"
+        FROM sync_commands WHERE device_id = {device} AND status = 'pending' AND seq <= (
+            SELECT max(seq) FROM (
+                SELECT seq, row_number() OVER (ORDER BY seq) AS place FROM sync_commands WHERE device_id = {device}
+            ) AS stored WHERE seq = place
+        ) ORDER BY seq FOR UPDATE"
     ))
-    .await?;
-
-    let Some(first) = pending.first() else {
-        return Ok(Vec::new());
-    };
-    let first_seq = first.seq;
-
-    // Seqs start at 1 and are unique per device, so every lower seq is settled exactly when the
-    // settled rows below the first pending one number one less than its seq.
-    let settled = db::query!(
-        "SELECT count(*) FROM sync_commands WHERE device_id = {device} AND seq < {first_seq} AND status <> 'pending'"
-    )
-    .scalar::<i64>()
-    .await?
-    .unwrap_or(0);
-
-    Ok(pending
-        .into_iter()
-        .zip(settled + 1..)
-        .take_while(|(row, next)| row.seq == *next)
-        .map(|(row, _)| row)
-        .collect())
+    .await
 }
 
 pub(crate) async fn settle(

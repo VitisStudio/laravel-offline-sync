@@ -26,6 +26,10 @@ use crate::pipes::pull::BoxFuture;
 /// back. Any other error fails the whole push, and the device sends the command again on its next
 /// push.
 ///
+/// A payload with a NUL character never reaches the command. Postgres cannot store one, so the
+/// server refuses the command with `validation` when it arrives and stores its payload with U+FFFD
+/// in place of each NUL.
+///
 /// ```ignore
 /// #[singleton]
 /// pub struct Punch;

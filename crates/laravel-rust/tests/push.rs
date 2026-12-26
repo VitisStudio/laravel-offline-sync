@@ -620,6 +620,41 @@ async fn validation_refuses_an_existing_id_and_a_record_the_database_refuses_wit
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn validation_refuses_a_text_field_with_a_nul_character_without_failing_the_push() {
+    let (app, _dir) = app("nul", allowed).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        seed(PILE, json!({ "notes": "Refusal at 30 ft" })).await?;
+        let base = version(PILE, "notes").await?;
+        let changes = json!([
+            update_of(PILE, &[("notes", json!("pasted\0note"), base)]),
+            create_of(
+                "nul",
+                json!({ "company_id": 1, "project_id": 1, "notes": "\0" })
+            ),
+            create_of(
+                "clean",
+                json!({ "company_id": 1, "project_id": 1, "notes": "ok" })
+            ),
+        ]);
+        let sent = push(&app, 1, changes.clone()).await;
+        sent.assert_status(200);
+        let results = sent.json()["changes"].clone();
+
+        assert_eq!(results[0]["reason"], "validation");
+        assert_eq!(results[1]["reason"], "validation");
+        assert_eq!(results[2]["fields"]["notes"]["outcome"], "applied");
+        assert_eq!(pile(PILE).await?["notes"], "Refusal at 30 ft");
+        assert_eq!(pile("nul").await?, Value::Null);
+        assert_eq!(push(&app, 1, changes).await.text(), sent.text());
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn field_conflict_refuses_a_reject_field_that_someone_else_wrote_after_the_edit_began() {
     let (app, _dir) = app("field_conflict", allowed).await;
 
