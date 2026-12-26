@@ -12,7 +12,7 @@ use super::request::PushedChange;
 use super::store::{self, Table};
 use super::{Ctx, Draft};
 use crate::enums::{ChangeOperation, FieldPolicy, Outcome, RejectionReason};
-use crate::log::{SyncModel, Synced};
+use crate::log::{SyncModel, Synced, tombstone};
 use crate::merge::{self, FieldDecision};
 use crate::pipes::pull::{BoxFuture, ErasedPullPipe};
 use crate::pipes::push::{ErasedPushPipe, PushRecord, PushValues, PushVerdict};
@@ -395,7 +395,8 @@ impl<'a, M: Synced> Push<'a, M> {
         gone: bool,
         versions: &HashMap<String, i64>,
     ) -> laravel::Result<()> {
-        if gone || row.as_ref().is_some_and(trashed) {
+        // A model that keeps its soft-deleted rows as rows takes edits of them.
+        if gone || tombstone::<M>().is_some() && row.as_ref().is_some_and(trashed) {
             out.refuse(RejectionReason::DeletedOnServer, None, None);
             return Ok(());
         }

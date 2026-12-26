@@ -50,6 +50,36 @@ impl Synced for Pile {
     const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(Pile::deleted_at);
 }
 
+/// The piles table with deleted_at among its synced fields, so a trashed pile stays a row on
+/// devices, as the PHP package's tests/Fixtures/KeptPile.php.
+#[model(table = "piles")]
+pub struct KeptPile {
+    pub id: Ulid,
+    pub company_id: i64,
+    pub project_id: i64,
+    pub status: Option<String>,
+    pub notes: Option<String>,
+    pub hours: Option<i64>,
+    pub deleted_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Synced for KeptPile {
+    const FIELDS: &[SyncField<Self>] = &[
+        SyncField::new(KeptPile::project_id, FieldPolicy::LastWriterWins),
+        SyncField::new(KeptPile::status, FieldPolicy::LastWriterWins),
+        SyncField::new(KeptPile::notes, FieldPolicy::LastWriterWins),
+        SyncField::new(KeptPile::hours, FieldPolicy::Reject),
+        SyncField::new(KeptPile::deleted_at, FieldPolicy::LastWriterWins),
+    ];
+    const GROUPS: &[SyncGroup<Self>] = &[
+        SyncGroup::column("company", KeptPile::company_id),
+        SyncGroup::column("project", KeptPile::project_id),
+    ];
+    const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = Some(KeptPile::deleted_at);
+}
+
 /// The other two group forms, a quote in a group name, and a deleted_at of another name.
 #[model]
 pub struct PilePhoto {

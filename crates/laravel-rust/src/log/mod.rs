@@ -50,7 +50,9 @@ pub trait Synced: Model<Key: SyncKey> + serde::Serialize {
     const GROUPS: &'static [SyncGroup<Self>];
     /// The soft delete column, as the PHP package's `SoftDeletes` declares it: setting it is the
     /// protocol's delete. A model without one deletes its rows for good, and its trigger logs the
-    /// `DELETE`.
+    /// `DELETE`. A model that also lists the column in [`FIELDS`](Synced::FIELDS) syncs it as a
+    /// field instead, so its soft-deleted rows stay rows on every device: a push edits them, and
+    /// the model's push pipes refuse the edits that a trashed row must not take.
     const DELETED_AT: Option<Column<Self, Option<Timestamp>>> = None;
     /// Devices create and delete the model's rows only through commands, as the PHP package's
     /// `#[CommandOnly]` declares. A pushed create or delete is refused with `validation`.
@@ -175,7 +177,8 @@ pub struct SyncedTable {
     pub connection: Option<&'static str>,
     pub table: &'static str,
     pub key: &'static str,
-    /// The soft delete column, or `None` for a model that deletes its rows for good.
+    /// The soft delete column, or `None` for a model that deletes its rows for good or syncs the
+    /// column as a field.
     pub deleted_at: Option<&'static str>,
     pub fields: Vec<(&'static str, FieldPolicy)>,
     pub load: LoadStrategy,
@@ -210,7 +213,7 @@ impl SyncedTable {
             connection: M::META.connection,
             table: M::META.table,
             key: M::META.key.name(),
-            deleted_at: M::DELETED_AT.map(|column| column.name()),
+            deleted_at: tombstone::<M>().map(|column| column.name()),
             fields: M::FIELDS
                 .iter()
                 .map(|field| (field.name, field.policy))
@@ -272,6 +275,13 @@ impl SyncedTable {
 
         parents
     }
+}
+
+/// The column whose setting is the protocol's delete of a row of `M`. A model that lists its
+/// [`DELETED_AT`](Synced::DELETED_AT) in its fields has none: the column syncs as a field, so its
+/// soft-deleted rows stay rows.
+pub(crate) fn tombstone<M: Synced>() -> Option<Column<M, Option<Timestamp>>> {
+    M::DELETED_AT.filter(|column| M::FIELDS.iter().all(|field| field.name != column.name()))
 }
 
 /// A parent table that a synced table's groups follow, through one foreign key.

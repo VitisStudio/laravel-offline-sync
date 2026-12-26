@@ -4,7 +4,7 @@ mod support;
 
 use laravel::testing::MakesConsoleRequests as _;
 use laravel_offline_sync::{SyncedTable, trigger_sql};
-use support::{Pile, PileCheck, PilePhoto};
+use support::{KeptPile, Pile, PileCheck, PilePhoto};
 
 /// tests/golden/triggers.php writes the golden file from the PHP package's PostgresDriver, for
 /// the same fixtures. CI checks that the file still matches it.
@@ -14,6 +14,7 @@ fn the_trigger_sql_matches_the_php_generator_for_the_same_declaration() {
         SyncedTable::of::<Pile>(),
         SyncedTable::of::<PilePhoto>(),
         SyncedTable::of::<PileCheck>(),
+        SyncedTable::of::<KeptPile>(),
     ]
     .iter()
     .map(|table| format!("-- {}\n{}\n", table.table, trigger_sql(table)))
