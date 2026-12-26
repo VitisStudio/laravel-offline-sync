@@ -82,7 +82,8 @@ it('creates the sync tables exactly as protocol/sql/sync_tables.sql does', funct
     DB::unprepared($protocolSql);
 
     $expected = syncTableShape('protocol_ddl');
-    $actual = syncTableShape('public');
+    // sync_nudges is this package's own table, which its own migration adds.
+    $actual = array_map(fn (array $rows) => array_values(array_filter($rows, fn (array $row) => ($row['table'] ?? null) !== 'sync_nudges')), syncTableShape('public'));
 
     expect($expected['tables'])->toHaveCount(8)
         ->and($expected['functions'])->toHaveCount(6)

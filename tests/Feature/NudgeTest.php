@@ -3,10 +3,13 @@
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Symfony\Component\Process\InputStream;
+use Symfony\Component\Process\Process;
 use VitisStudio\OfflineSync\Drivers\SyncedTable;
 use VitisStudio\OfflineSync\Events\SyncChanged;
 use VitisStudio\OfflineSync\Facades\OfflineSync;
 use VitisStudio\OfflineSync\Groups\UserGroups;
+use VitisStudio\OfflineSync\Nudge\NudgePass;
 use VitisStudio\OfflineSync\Nudge\Nudger;
 use VitisStudio\OfflineSync\Nudge\PostgresChangeFeed;
 use VitisStudio\OfflineSync\Tests\Fixtures\RecordingBroadcaster;
@@ -34,9 +37,10 @@ function member(string $key, array $groups): User
     return $user;
 }
 
-/** A nudger that has started listening, after the setup's own commits. */
+/** A nudger that has started listening, after the setup's own commits, which it does not nudge for. */
 function listening(): Nudger
 {
+    nudgedThroughNow();
     $nudger = app(Nudger::class);
     $nudger->turn(0);
 
@@ -162,6 +166,73 @@ it('catches up on the changes that committed while its connection was down', fun
 
     expect($nudger->turn(1000))->toBe(1);
     Event::assertDispatched(SyncChanged::class, fn (SyncChanged $event) => $event->userIds === [(string) $user->id] && $event->cursor === $missed);
+});
+
+it('nudges on its first turn for the changes committed while sync:nudge was stopped', function () {
+    Event::fake([SyncChanged::class]);
+    $user = member('first', ['project:12']);
+    $pile = nudgePile(12);
+    listening();
+
+    DB::statement("UPDATE piles SET notes = 'while it was stopped' WHERE id = ?", [$pile->id]);
+    $missed = newestVersion();
+
+    expect(app(Nudger::class)->turn(1000))->toBe(1)
+        ->and(app(Nudger::class)->turn(0))->toBe(0);
+    Event::assertDispatchedTimes(SyncChanged::class, 1);
+    Event::assertDispatched(SyncChanged::class, fn (SyncChanged $event) => $event->userIds === [(string) $user->id] && $event->cursor === $missed);
+});
+
+it('sends each change once when four processes run rounds at the same time, and skips none', function () {
+    $groups = array_map(fn (int $n) => "project:{$n}", range(1, 40));
+    member('crew', $groups);
+    nudgedThroughNow();
+    $rounds = [];
+
+    try {
+        foreach (range(1, 4) as $n) {
+            $input = new InputStream;
+            $process = (new Process([PHP_BINARY, dirname(__DIR__).'/Support/nudge-rounds.php']))->setInput($input)->setTimeout(120);
+            $process->start();
+            $rounds[] = [$process, $input];
+            waitUntilReady($process);
+        }
+
+        // One change in each group, so a group named twice is a change sent twice.
+        foreach (range(1, 40) as $n) {
+            nudgePile($n);
+        }
+
+        foreach ($rounds as [$process, $input]) {
+            $input->close();
+            $process->wait();
+            expect($process->getOutput())->toContain("stopped\n");
+        }
+    } finally {
+        foreach ($rounds as [$process]) {
+            $process->stop(0);
+        }
+    }
+
+    $sent = [];
+
+    foreach ($rounds as [$process]) {
+        preg_match_all('/^nudge (.+)$/m', $process->getOutput(), $lines);
+        array_push($sent, ...array_map(fn (string $line) => json_decode($line, true), $lines[1]));
+    }
+
+    Event::listen(SyncChanged::class, function (SyncChanged $nudge) use (&$sent) {
+        $sent[] = ['users' => $nudge->userIds, 'cursor' => $nudge->cursor, 'groups' => $nudge->groups];
+    });
+    app(NudgePass::class)->run();
+
+    $named = array_merge(...array_column($sent, 'groups'));
+    sort($named);
+    $expected = $groups;
+    sort($expected);
+
+    expect($named)->toBe($expected)
+        ->and(max(array_column($sent, 'cursor')))->toBe(newestVersion());
 });
 
 // The nudge probe of plan L7: 20 commits in project:12, which 200 users hold, each timed from

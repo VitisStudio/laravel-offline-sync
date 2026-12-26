@@ -32,6 +32,7 @@ it('nudges after a raw UPDATE, because each poll of the feed stamps first', func
     $user = mySqlMember('first', ['project:12']);
     mySqlMember('other', ['project:9']);
     DB::insert("INSERT INTO piles (id, company_id, project_id) VALUES ('raw', 1, 12)");
+    nudgedThroughNow();
     $nudger = app(Nudger::class);
     $nudger->turn(0);
 
@@ -49,6 +50,7 @@ it('nudges after a raw UPDATE, because each poll of the feed stamps first', func
 
 it('nudges a user whose own groups change, and no one for a rolled-back write', function () {
     $user = mySqlMember('first', ['project:9']);
+    nudgedThroughNow();
     $nudger = app(Nudger::class);
     $nudger->turn(0);
 
