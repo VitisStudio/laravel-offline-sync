@@ -1081,6 +1081,39 @@ async fn an_id_that_the_key_column_cannot_hold_refuses_only_its_change() {
     }
 }
 
+/// Postgres holds no NUL character in text, so no query may carry such an id and no outcome is
+/// stored under it. A resend is refused again the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_with_a_nul_character_refuses_only_its_change() {
+    let (app, _dir) = app("nul_id", allowed).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let changes = json!([
+            create_of("a\0", json!({ "company_id": 1, "project_id": 1 })),
+            update_of("b\0", &[("notes", json!("x"), 0)]),
+            delete_of("c\0"),
+            { "table": "ulid_piles", "id": "d\0", "op": "delete" },
+            create_of("clean", json!({ "company_id": 1, "project_id": 1 })),
+        ]);
+        let sent = push(&app, 1, changes.clone()).await;
+        sent.assert_status(200);
+        let results = sent.json()["changes"].clone();
+
+        for (i, id) in ["a\0", "b\0", "c\0", "d\0"].into_iter().enumerate() {
+            assert_eq!(
+                results[i],
+                json!({ "table": changes[i]["table"], "id": id, "outcome": "rejected", "reason": "validation", "message": "The id holds a NUL character, which the server cannot store." })
+            );
+        }
+        assert_eq!(results[4]["fields"]["company_id"]["outcome"], "applied");
+        assert_eq!(push(&app, 1, changes).await.text(), sent.text());
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 /// A parent's id in a field, which the write converts to the foreign key's own type.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parent_id_that_the_foreign_key_cannot_hold_refuses_only_its_change() {
