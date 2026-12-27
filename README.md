@@ -275,6 +275,36 @@ DATABASE_URL=postgres://postgres@127.0.0.1/sync DB_MAX_CONNECTIONS=20 cargo run 
 
 The tests need a user that may create databases: the version log tests each make one, because the triggers fire at commit and `#[laravel::test]` never commits. Their names start with `offline_sync_`. Set `SYNC_TEST_DATABASE_PREFIX` to another prefix to run two checkouts against one server at the same time. `tests/golden/triggers.sql` is the trigger SQL that this package's `src/Drivers/PostgresDriver.php` writes for the test fixtures. Rewrite it with `php tests/golden/triggers.php > tests/golden/triggers.sql` when the PHP generator changes.
 
+#### Testing a Laravel Rust app
+
+`laravel_offline_sync::testing` is the Rust form of [the PHP test kit](#testing-your-app). `SyncClient` is one user's device. It calls the sync routes where the app mounted them, with the app's middleware. The type parameter is the app's `SyncGroupResolver`, the one the app gives to `routes`.
+
+```rust
+use laravel::testing::prelude::*;
+use laravel_offline_sync::testing::{SyncClient, assert_fails_closed, assert_isolated};
+
+#[laravel::test]
+async fn every_synced_model_has_a_push_rule(app: Application) {
+    assert_fails_closed::<HouseholdGroups>(&app).await;
+}
+
+#[laravel::test]
+async fn households_are_kept_apart(app: Application) {
+    let (ann, bob) = (person_with_a_list(&app).await, person_with_a_list(&app).await);
+    let ann = SyncClient::<HouseholdGroups>::new(&app, &ann);
+    let bob = SyncClient::<HouseholdGroups>::new(&app, &bob);
+
+    assert_eq!(assert_isolated(&ann, &bob).await, ["shopping_lists", "list_items"]);
+}
+```
+
+- `assert_fails_closed::<R>(&app)` fails unless the app mounts the pull and the push for resolver `R`, `R` resolves, at least one model is synced, and every synced model passes `sync:check` and has a push pipe. A `COMMAND_ONLY` model may have no push pipe.
+- `assert_isolated(&one, &other)` makes the checks of `assertIsolated`. It returns the tables it tried in both directions. A table that is missing from the list was not checked, because the test seeded no row of it that only one user can see, or because its rows reach both users. Compare the list with the tables that your app keeps apart.
+- `client.pull(cursor)` and `client.push(&changes, &commands)` return the `TestResponse`, for the app's own assertions.
+- `SyncClient::new` signs in with `acting_as`, which skips the app's guard. `.token(token)` sends a bearer token instead, so the guard runs. `.device(id)` sets the device id of its pushes.
+
+The kit works in a `#[laravel::test]` under `refresh_database`, whose transaction never commits, and in a test that commits. It needs no cargo feature. It adds no route, command or service to the app.
+
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
