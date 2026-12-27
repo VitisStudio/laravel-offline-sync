@@ -21,7 +21,7 @@ use laravel_offline_sync::{
     SyncModels, Synced, SyncedTable, trigger_sql,
 };
 use serde_json::{Value, json};
-use support::{User, run, set_groups};
+use support::{PileCheck, User, run, set_groups};
 
 /// The conformance suite's `piles`, as the test build declares it.
 #[model(table = "piles")]
@@ -1018,6 +1018,115 @@ async fn an_id_that_the_key_type_spells_another_way_is_refused_with_validation()
             count("SELECT count(*) FROM ulid_piles").await?,
             1,
             "only the lowercase id is written"
+        );
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// Each key column type with an id it holds and one it cannot. An id the column cannot hold names
+/// no record, so an update or a delete of it is out of scope, and a create of it is refused by the
+/// database, as the PHP package answers a push of an id too long for its column.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_that_the_key_column_cannot_hold_refuses_only_its_change() {
+    let long = "a".repeat(200);
+    let uuid = "0193f5a0-0000-7000-8000-000000000001";
+    let columns = [
+        ("varchar", "varchar(26)", PILE, long.as_str(), "22001"),
+        ("char", "char(26)", PILE, long.as_str(), "22001"),
+        ("uuid", "uuid", uuid, "not-a-uuid", "22P02"),
+    ];
+
+    for (name, column, good, bad, state) in columns {
+        let (app, _dir) = app(&format!("unheld_{name}"), allowed).await;
+
+        app.scope(async || -> laravel::Result<()> {
+            sql(&format!(
+                "ALTER TABLE piles ALTER COLUMN id TYPE {column} USING NULL"
+            ))
+            .await?;
+            let refusals = [
+                (
+                    create_of(bad, json!({ "company_id": 1, "project_id": 1 })),
+                    json!({ "table": "piles", "id": bad, "outcome": "rejected", "reason": "validation", "message": format!("The database refused the record (SQLSTATE {state}).") }),
+                ),
+                (
+                    update_of(bad, &[("notes", json!("x"), 0)]),
+                    json!({ "table": "piles", "id": bad, "outcome": "rejected", "reason": "out_of_scope" }),
+                ),
+                (
+                    delete_of(bad),
+                    json!({ "table": "piles", "id": bad, "outcome": "rejected", "reason": "out_of_scope" }),
+                ),
+            ];
+
+            for (change, refusal) in refusals {
+                sql("DELETE FROM piles; DELETE FROM sync_mutations").await?;
+                seed(good, json!({})).await?;
+                let changes = json!([change, delete_of(good)]);
+                let sent = push(&app, 1, changes.clone()).await;
+
+                assert_eq!(sent.status().as_u16(), 200, "{column}: {change}");
+                assert_eq!(sent.json()["changes"][0], refusal, "{column}: {change}");
+                assert_eq!(sent.json()["changes"][1]["outcome"], "applied", "{column}: {change}");
+                assert_eq!(push(&app, 1, changes).await.text(), sent.text());
+            }
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// A parent's id in a field, which the write converts to the foreign key's own type.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_id_that_the_foreign_key_cannot_hold_refuses_only_its_change() {
+    let (app, _dir) = app("unheld_parent", |models| {
+        allowed(models);
+        models
+            .add::<PileCheck>()
+            .push_pipe::<PileCheck, AllowPush>();
+    })
+    .await;
+
+    app.scope(async || -> laravel::Result<()> {
+        sql("ALTER TABLE piles ALTER COLUMN id TYPE varchar(26);
+            CREATE TABLE pile_checks (id varchar(26) PRIMARY KEY, pile_id varchar(26) NOT NULL REFERENCES piles, result text)")
+        .await?;
+        run(trigger_sql(&SyncedTable::of::<PileCheck>())).await?;
+        seed(PILE, json!({})).await?;
+        let check = |id: &str, pile: &str| {
+            json!({ "table": "pile_checks", "id": id, "op": "create", "fields": { "pile_id": { "value": pile } } })
+        };
+        let kept = result_of(&app, 1, check("kept", PILE)).await;
+        let base = &kept["fields"]["pile_id"]["version"];
+        let long = "a".repeat(200);
+
+        let sent = push(
+            &app,
+            1,
+            json!([
+                check("created", &long),
+                { "table": "pile_checks", "id": "kept", "op": "update", "fields": { "pile_id": { "value": long, "base": base } } },
+                check("orphan", "no-such-pile"),
+                check("good", PILE),
+            ]),
+        )
+        .await;
+        sent.assert_status(200);
+        let results = sent.json()["changes"].clone();
+        let refused = |state: &str| json!(format!("The database refused the record (SQLSTATE {state})."));
+
+        assert_eq!(results[0]["message"], refused("22001"));
+        assert_eq!(results[1]["message"], refused("22001"));
+        assert_eq!(results[2]["reason"], "validation");
+        assert_eq!(results[3]["fields"]["pile_id"]["outcome"], "applied");
+        assert_eq!(
+            count("SELECT count(*) FROM pile_checks WHERE pile_id = '01JFZ8T3M6Q2W9D4H7K1N5R8VB'").await?,
+            2
         );
 
         Ok(())

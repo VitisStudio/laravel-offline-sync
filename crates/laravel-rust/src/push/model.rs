@@ -83,6 +83,11 @@ impl<M: Synced> PushModel for Typed<M> {
         edits: Vec<&'a str>,
     ) -> BoxFuture<'a, Locked> {
         Box::pin(async move {
+            let ids: Vec<&str> = ids
+                .into_iter()
+                .filter(|id| key::<M>(id).is_some())
+                .collect();
+            let ids = store::holdable(&self.table(), &ids).await?;
             let keys: Vec<M::Key> = ids.iter().filter_map(|id| key::<M>(id)).collect();
             let mut rows: HashMap<String, M> = HashMap::new();
 
@@ -103,7 +108,7 @@ impl<M: Synced> PushModel for Typed<M> {
             let mut hidden: Vec<&str> = ids
                 .iter()
                 .copied()
-                .filter(|id| key::<M>(id).is_some() && !rows.contains_key(*id))
+                .filter(|id| !rows.contains_key(*id))
                 .collect();
             hidden.sort_unstable();
             hidden.dedup();
