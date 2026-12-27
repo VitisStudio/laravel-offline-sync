@@ -9,6 +9,9 @@
 //!
 //! `sync:nudge` listens for those commits and broadcasts [`SyncChanged`] to each user they
 //! concern, on a private channel that [`channels`] authorizes, so devices pull.
+//!
+//! [`testing`] holds the assertions an app's own tests make about its sync: that every model has a
+//! push rule, and that no user sees or writes another group's rows.
 
 mod bootstrap;
 pub mod commands;
@@ -28,7 +31,6 @@ mod pull;
 mod push;
 mod routes;
 pub mod soft_delete;
-#[cfg(feature = "test-build")]
 pub mod testing;
 
 pub use bootstrap::{BootstrapQuery, bootstrap};

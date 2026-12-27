@@ -312,6 +312,7 @@ pub(crate) struct SyncModel {
     pub(crate) push: Box<dyn PushModel>,
     /// The model's push pipes, a `Vec<ErasedPushPipe<M>>` for the `M` that `push` writes.
     pub(crate) push_pipes: Box<dyn Any + Send + Sync>,
+    pub(crate) has_push_pipe: bool,
 }
 
 impl SyncModels {
@@ -323,6 +324,7 @@ impl SyncModels {
             pull_pipes: Box::new(Vec::<ErasedPullPipe<M>>::new()),
             push: crate::push::model::erase::<M>(),
             push_pipes: Box::new(Vec::<ErasedPushPipe<M>>::new()),
+            has_push_pipe: false,
         });
 
         self
@@ -357,10 +359,13 @@ impl SyncModels {
     ///
     /// Panics when `M` was not added first.
     pub fn push_pipe<M: Synced, P: PushPipe<M>>(&mut self) -> &mut Self {
-        let pipes = self
+        let (pipes, has_push_pipe) = self
             .models
             .iter_mut()
-            .find_map(|model| model.push_pipes.downcast_mut::<Vec<ErasedPushPipe<M>>>())
+            .find_map(|model| {
+                let pipes = model.push_pipes.downcast_mut::<Vec<ErasedPushPipe<M>>>()?;
+                Some((pipes, &mut model.has_push_pipe))
+            })
             .unwrap_or_else(|| {
                 panic!(
                     "add {} with sync_models().add() before its push pipes",
@@ -368,6 +373,7 @@ impl SyncModels {
                 )
             });
         pipes.push(push_pipes::erase::<M, P>());
+        *has_push_pipe = true;
 
         self
     }
