@@ -312,7 +312,16 @@ pub async fn set_groups(id: i64, groups: &[&str]) -> laravel::Result<()> {
     Ok(())
 }
 
-fn database_url(database: &str) -> String {
+/// The database of the test `name`. `SYNC_TEST_DATABASE_PREFIX` replaces `offline_sync_`, so two
+/// checkouts can run the suite on one server at the same time.
+pub fn database_name(name: &str) -> String {
+    let prefix =
+        std::env::var("SYNC_TEST_DATABASE_PREFIX").unwrap_or_else(|_| "offline_sync_".to_owned());
+
+    format!("{prefix}{name}")
+}
+
+pub fn database_url(database: &str) -> String {
     let url =
         std::env::var("DATABASE_URL").expect("DATABASE_URL names the Postgres server to test on");
     let (server, _) = url
@@ -397,7 +406,7 @@ pub async fn app_with_envs(
     commands: fn(&mut SyncCommands),
     envs: &[(&str, &str)],
 ) -> (Application, tempfile_dir::Dir) {
-    let database = format!("offline_sync_{name}");
+    let database = database_name(name);
     let server = configure(database_url("postgres"), ".", models, commands, &[]);
     server
         .scope(async || -> laravel::Result<()> {

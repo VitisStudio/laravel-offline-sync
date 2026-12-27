@@ -111,13 +111,6 @@ fn test_app() -> PathBuf {
     path
 }
 
-fn database_url(database: &str) -> String {
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL names the Postgres server");
-    let (server, _) = url.rsplit_once('/').unwrap();
-
-    format!("{server}/{database}")
-}
-
 struct Server(Child);
 
 impl Drop for Server {
@@ -138,7 +131,7 @@ async fn a_bootstrap_of_5_000_of_1_000_000_rows_takes_under_2_s_at_p95_with_the_
 
     // An empty database of the probe's own, which the test app's migrate fills.
     let (app, _dir) = support::app("bootstrap_probe").await;
-    let url = database_url("offline_sync_bootstrap_probe");
+    let url = support::database_url(&support::database_name("bootstrap_probe"));
     let migrated = Command::new(test_app())
         .args(["migrate", "--force"])
         .env("DATABASE_URL", &url)
