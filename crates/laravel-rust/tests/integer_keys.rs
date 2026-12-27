@@ -344,6 +344,38 @@ async fn a_create_from_an_earlier_block_applies_after_the_device_registers_again
     .unwrap();
 }
 
+/// The server mints the ids of an `integer` key itself, and a pushed update or delete may still
+/// name one past the column's range. It names no record.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_past_the_range_of_an_integer_column_refuses_only_its_change() {
+    let (app, _dir) = app("narrow").await;
+
+    app.scope(async || -> laravel::Result<()> {
+        run("ALTER TABLE crew_jobs ALTER COLUMN id TYPE integer;
+            INSERT INTO crew_jobs (id, company_id, name) VALUES (7, 1, 'Dig')"
+            .to_owned())
+        .await?;
+        let update = |id: &str, name: &str| {
+            json!({ "table": "crew_jobs", "id": id, "op": "update", "fields": { "name": { "value": name, "base": 0 } } })
+        };
+
+        for op in [update("3000000000", "x"), json!({ "table": "crew_jobs", "id": "3000000000", "op": "delete" })] {
+            let (status, body) = push(&app, "1", "tablet", json!([op, update("7", "Fill")])).await;
+
+            assert_eq!(status, 200, "{op}");
+            assert_eq!(
+                body["changes"][0],
+                json!({ "table": "crew_jobs", "id": "3000000000", "outcome": "rejected", "reason": "out_of_scope" })
+            );
+            assert_eq!(body["changes"][1]["fields"]["name"]["outcome"], "merged");
+        }
+
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_only_table_refuses_pushed_creates_and_deletes_and_takes_updates() {
     let (app, _dir) = app("command_only").await;

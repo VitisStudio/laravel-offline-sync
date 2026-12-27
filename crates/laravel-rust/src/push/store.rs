@@ -115,6 +115,34 @@ pub(crate) fn wire_order(mut result: Map<String, Value>) -> Map<String, Value> {
     ordered
 }
 
+/// The ids among `ids` that the table's key column can hold. An id it cannot, such as one longer
+/// than its `varchar(26)`, names no row, and a query that converts it to the column's type fails.
+pub(crate) async fn holdable<'a>(
+    table: &Table<'_>,
+    ids: &[&'a str],
+) -> laravel::Result<Vec<&'a str>> {
+    let mut holdable: HashSet<String> = HashSet::new();
+    let name = identifier(table.name);
+    let key = table.key;
+
+    for chunk in ids.chunks(CHUNK) {
+        let chunk = text_array(chunk);
+        let rows = db::query!(
+            "SELECT p.id FROM unnest({chunk}::text[]) AS p (id), pg_attribute AS a
+            WHERE a.attrelid = {name}::regclass AND a.attname = {key} AND pg_input_is_valid(p.id, format_type(a.atttypid, a.atttypmod))"
+        )
+        .select_as::<String>()
+        .await?;
+        holdable.extend(rows);
+    }
+
+    Ok(ids
+        .iter()
+        .copied()
+        .filter(|id| holdable.contains(*id))
+        .collect())
+}
+
 /// The ids among `ids`, each spelled as the key writes it, that name a row of the table, deleted
 /// or not. Each id takes the key's own type, so the key's index finds it.
 pub(crate) async fn existing(table: &Table<'_>, ids: &[&str]) -> laravel::Result<HashSet<String>> {

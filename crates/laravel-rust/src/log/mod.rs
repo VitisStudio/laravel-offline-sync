@@ -105,7 +105,9 @@ fn key_matches<M: Model, T: DeserializeOwned + IntoExpr + 'static>(
 /// wire carries as its decimal digits. A `Ulid` or `Uuid` key writes its ids in lowercase, so a
 /// push refuses an id in another spelling, such as an uppercase ULID, with `validation`: it would
 /// otherwise reach the log as the client spelled it and the client's next pull as the key writes
-/// it, as two records. Devices mint the new ids of an `i64` key from their blocks.
+/// it, as two records. Devices mint the new ids of an `i64` key from their blocks. An id that the
+/// key's column cannot hold, such as one longer than a `varchar(26)`, names no record: a push
+/// refuses a create of it with `validation`, and an update or a delete of it with `out_of_scope`.
 pub trait SyncKey: sealed::Sealed + Sized {
     /// Whether the key is an integer, whose new ids come from the pushing device's block.
     const INTEGER: bool = false;
