@@ -61,6 +61,12 @@ pub(crate) struct OutcomeKey {
 }
 
 impl PushedChange {
+    /// Whether the id holds a NUL character. Postgres has no text with one, so a query that
+    /// carries such an id fails.
+    pub(crate) fn has_nul_id(&self) -> bool {
+        self.id.contains('\0')
+    }
+
     /// The key of this change's record result.
     pub(crate) fn record_key(&self) -> OutcomeKey {
         self.key(None, None, self.hash.clone())

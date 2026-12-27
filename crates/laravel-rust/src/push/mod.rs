@@ -33,6 +33,8 @@ use crate::log::SyncModels;
 /// The largest schema version the query parameter may hold, as the PHP package's pattern allows.
 const SCHEMA_DIGITS: usize = 16;
 
+const NUL_ID: &str = "The id holds a NUL character, which the server cannot store.";
+
 #[laravel::query]
 pub struct PushQuery {
     schema: Option<String>,
@@ -127,8 +129,12 @@ async fn run(
     } = push;
 
     db::transaction(async |_| {
-        let stored = store::stored(&keys(&changes), user_id).await?;
-        let mut locked = lock(ctx, models, &changes).await?;
+        let readable: Vec<&PushedChange> = changes
+            .iter()
+            .filter(|change| !change.has_nul_id())
+            .collect();
+        let stored = store::stored(&keys(&readable), user_id).await?;
+        let mut locked = lock(ctx, models, &readable).await?;
         let mut drafts = Vec::with_capacity(changes.len());
 
         for change in changes {
@@ -159,7 +165,7 @@ async fn run(
 }
 
 /// The outcome key of every record result and field result the push may already hold.
-fn keys(changes: &[PushedChange]) -> Vec<request::OutcomeKey> {
+fn keys(changes: &[&PushedChange]) -> Vec<request::OutcomeKey> {
     changes
         .iter()
         .flat_map(|change| {
@@ -177,7 +183,7 @@ fn keys(changes: &[PushedChange]) -> Vec<request::OutcomeKey> {
 async fn lock(
     ctx: &Ctx<'_>,
     models: &SyncModels,
-    changes: &[PushedChange],
+    changes: &[&PushedChange],
 ) -> laravel::Result<HashMap<String, Locked>> {
     let mut tables: Vec<(&str, Vec<&str>, Vec<&str>)> = Vec::new();
 
@@ -220,6 +226,11 @@ async fn resolve(
 ) -> laravel::Result<()> {
     let change = &draft.change;
     let out = &mut draft.out;
+
+    if change.has_nul_id() {
+        out.refuse(RejectionReason::Validation, Some(NUL_ID.to_owned()), None);
+        return Ok(());
+    }
 
     if let Some(record) = stored.get(&key_id(&change.record_key())) {
         out.record = Some(record.clone());
@@ -388,9 +399,14 @@ async fn version(models: &SyncModels, drafts: &mut [Draft]) -> laravel::Result<(
     Ok(())
 }
 
-/// The outcomes this push decided, each under its key, for `sync_mutations`.
+/// The outcomes this push decided, each under its key, for `sync_mutations`. A change whose id
+/// holds a NUL character stores none, and a resend of it is refused again.
 fn new_outcomes(draft: &Draft) -> Vec<NewOutcome<'_>> {
     let (change, out) = (&draft.change, &draft.out);
+
+    if change.has_nul_id() {
+        return Vec::new();
+    }
 
     if let Some(record) = &out.record {
         return if out.record_stored {
