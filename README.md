@@ -273,7 +273,7 @@ DATABASE_URL=postgres://postgres@127.0.0.1/sync cargo run --example test_app -- 
 DATABASE_URL=postgres://postgres@127.0.0.1/sync DB_MAX_CONNECTIONS=20 cargo run --example test_app -- sync:write-piles --writers 10 --saves 100
 ```
 
-The tests need a user that may create databases: the version log tests each make one, because the triggers fire at commit and `#[laravel::test]` never commits. `tests/golden/triggers.sql` is the trigger SQL that this package's `src/Drivers/PostgresDriver.php` writes for the test fixtures. Rewrite it with `php tests/golden/triggers.php > tests/golden/triggers.sql` when the PHP generator changes.
+The tests need a user that may create databases: the version log tests each make one, because the triggers fire at commit and `#[laravel::test]` never commits. Their names start with `offline_sync_`. Set `SYNC_TEST_DATABASE_PREFIX` to another prefix to run two checkouts against one server at the same time. `tests/golden/triggers.sql` is the trigger SQL that this package's `src/Drivers/PostgresDriver.php` writes for the test fixtures. Rewrite it with `php tests/golden/triggers.php > tests/golden/triggers.sql` when the PHP generator changes.
 
 ## License
 
